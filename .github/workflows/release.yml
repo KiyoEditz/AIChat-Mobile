@@ -1,0 +1,175 @@
+name: Release Build (Android APK & Windows EXE)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  detect-changes:
+    runs-on: ubuntu-latest
+    outputs:
+      has_changes: ${{ steps.diff.outputs.has_changes }}
+      android_changed: ${{ steps.diff.outputs.android_changed }}
+      desktop_changed: ${{ steps.diff.outputs.desktop_changed }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check changed files since previous tag
+        id: diff
+        run: |
+          CURR_TAG=$(git describe --tags --exact-match HEAD 2>/dev/null || echo "")
+          PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
+          if [ -z "$PREV_TAG" ]; then
+            echo "First release detected — building all targets."
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+            echo "android_changed=true" >> "$GITHUB_OUTPUT"
+            echo "desktop_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CHANGED_FILES=$(git diff --name-only "$PREV_TAG" HEAD)
+          if [ -z "$CHANGED_FILES" ]; then
+            echo "No files changed between $PREV_TAG and $CURR_TAG."
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+            echo "android_changed=false" >> "$GITHUB_OUTPUT"
+            echo "desktop_changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          ANDROID_DIFF=$(git diff --name-only "$PREV_TAG" HEAD -- android/ kaggle-kernel/)
+          DESKTOP_DIFF=$(git diff --name-only "$PREV_TAG" HEAD -- desktop/ kaggle-kernel/)
+
+          if [ -z "$ANDROID_DIFF" ] && [ -z "$DESKTOP_DIFF" ]; then
+            echo "No app build files changed."
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "android_changed=$([ -n "$ANDROID_DIFF" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "desktop_changed=$([ -n "$DESKTOP_DIFF" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  skip-release-note:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.has_changes == 'false' && github.event_name == 'release'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Update release note when no files updated
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release edit "${{ github.event.release.tag_name }}" \
+            --notes "there is no file updated"
+
+  build-android:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.android_changed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode Release Keystore (if configured)
+        id: keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > android/app/release-keystore.jks
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Bundle public default characters from data/characters
+        run: |
+          mkdir -p android/app/src/main/assets/default_characters
+          for f in $(git ls-files data/characters/*.json); do
+            cp "$f" android/app/src/main/assets/default_characters/
+          done
+
+      - name: Build Android Release APK
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew || true
+          gradle assembleRelease --no-daemon
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: android/app/build/outputs/apk/release/*.apk
+
+  build-desktop:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.desktop_changed == 'true'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Build Windows Release EXE
+        working-directory: desktop
+        run: |
+          flutter pub get
+          flutter build windows --release
+
+      - name: Package Windows EXE Bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-desktop | Out-Null
+          Compress-Archive -Path desktop/build/windows/x64/runner/Release/* -DestinationPath dist-desktop/aichat-windows-x64.zip -Force
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows
+          path: dist-desktop/aichat-windows-x64.zip
+
+  publish-release:
+    needs: [detect-changes, build-android, build-desktop]
+    if: always() && needs.detect-changes.outputs.has_changes == 'true' && github.event_name == 'release'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          mkdir -p final-assets
+          find release-assets -type f -exec cp {} final-assets/ \;
+          cd final-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload assets & SHA256SUMS to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" final-assets/* --clobber

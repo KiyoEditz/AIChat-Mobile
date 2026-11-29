@@ -1,0 +1,25 @@
+name: aichat_desktop
+description: Native Windows Desktop client for AI Character Chat (Flutter)
+publish_to: "none"
+version: 2.0.0+1
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.2.2
+  sqflite_common_ffi: ^2.3.3
+  path_provider: ^2.1.4
+  qr_flutter: ^4.1.0
+  archive: ^3.6.1
+  crypto: ^3.0.5
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
