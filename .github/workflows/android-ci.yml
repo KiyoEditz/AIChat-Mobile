@@ -1,0 +1,93 @@
+name: Android CI
+
+# Compile check for every change to the Android app. Runs entirely on GitHub
+# Actions, so no local SDK/Gradle setup is needed. Release builds live in
+# release.yml and are triggered by tags.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - "assets/default_characters/**"
+      - ".github/workflows/android-ci.yml"
+  pull_request:
+    paths:
+      - "android/**"
+      - "assets/default_characters/**"
+      - ".github/workflows/android-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-debug:
+    name: Assemble debug APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Bundle default characters
+        run: |
+          mkdir -p android/app/src/main/assets/default_characters
+          cp assets/default_characters/*.json android/app/src/main/assets/default_characters/
+
+      - name: Assemble debug
+        working-directory: android
+        run: gradle assembleDebug --no-daemon --console=plain --stacktrace
+
+      - name: Verify APK ABIs
+        run: |
+          python3 - <<'PY'
+          import glob, sys, zipfile, os
+
+          expected = {"arm64-v8a", "armeabi-v7a"}
+          apks = sorted(glob.glob("android/app/build/outputs/apk/debug/*.apk"))
+          if len(apks) != 2:
+              sys.exit(f"Expected exactly 2 debug APKs, found {len(apks)}: {apks}")
+
+          seen = set()
+          for path in apks:
+              with zipfile.ZipFile(path) as z:
+                  abis = {
+                      name.split("/")[1]
+                      for name in z.namelist()
+                      if name.startswith("lib/") and name.count("/") >= 2
+                  }
+              extra = abis - expected
+              if extra:
+                  sys.exit(f"{os.path.basename(path)} contains unexpected ABIs: {sorted(extra)}")
+              if len(abis) != 1:
+                  sys.exit(f"{os.path.basename(path)} must contain exactly one ABI, found {sorted(abis) or 'none'}")
+              abi = abis.pop()
+              seen.add(abi)
+              print(f"OK  {os.path.basename(path)}  ABI={abi}")
+
+          if seen != expected:
+              sys.exit(f"Missing ABIs: {sorted(expected - seen)}")
+          PY
+
+      - name: Upload debug APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-apks
+          path: android/app/build/outputs/apk/debug/*.apk
+          retention-days: 7

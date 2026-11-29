@@ -1,246 +1,296 @@
-name: Release Build (Android APK & Windows EXE)
+name: Release (Android APK)
+
+# Builds two signed release APKs (arm64-v8a + armeabi-v7a), verifies their ABIs,
+# and publishes them to a GitHub Release of the repository that runs the workflow.
+#
+# Trigger it by pushing a tag (v2.0.1) or from the Actions tab.
+# Repository secrets (all optional, but recommended for production signing):
+#   ANDROID_KEYSTORE_BASE64     base64 of the .jks file
+#   ANDROID_KEYSTORE_PASSWORD   store password
+#   ANDROID_KEY_ALIAS           key alias
+#   ANDROID_KEY_PASSWORD        key password
+# Without them the APKs are signed with the debug key so they stay installable.
 
 on:
-  release:
-    types: [published]
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, e.g. 2.0.1 (the workflow creates tag v2.0.1)"
+        required: true
+        type: string
+      versionCode:
+        description: "Optional custom versionCode (default: derived from the version)"
+        required: false
+        default: ""
+        type: string
+      releaseNotes:
+        description: "Optional release notes override (markdown). Leave empty to use CHANGELOG.md / git log."
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  detect-changes:
+  prepare:
+    name: Prepare release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
-      has_changes: ${{ steps.diff.outputs.has_changes }}
-      android_changed: ${{ steps.diff.outputs.android_changed }}
-      desktop_changed: ${{ steps.diff.outputs.desktop_changed }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      signed: ${{ steps.keystore.outputs.available }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Check changed files since previous tag
-        id: diff
+      - name: Resolve tag & version
+        id: meta
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          CURR_TAG=$(git describe --tags --exact-match HEAD 2>/dev/null || echo "")
-          PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
-          if [ -z "$PREV_TAG" ]; then
-            echo "First release detected — building all targets."
-            echo "has_changes=true" >> "$GITHUB_OUTPUT"
-            echo "android_changed=true" >> "$GITHUB_OUTPUT"
-            echo "desktop_changed=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          CHANGED_FILES=$(git diff --name-only "$PREV_TAG" HEAD)
-          if [ -z "$CHANGED_FILES" ]; then
-            echo "No files changed between $PREV_TAG and $CURR_TAG."
-            echo "has_changes=false" >> "$GITHUB_OUTPUT"
-            echo "android_changed=false" >> "$GITHUB_OUTPUT"
-            echo "desktop_changed=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          ANDROID_DIFF=$(git diff --name-only "$PREV_TAG" HEAD -- android/ assets/ kaggle-kernel/ .github/workflows/release.yml)
-          DESKTOP_DIFF=$(git diff --name-only "$PREV_TAG" HEAD -- desktop/ assets/ kaggle-kernel/ .github/workflows/release.yml)
-
-          if [ -z "$ANDROID_DIFF" ] && [ -z "$DESKTOP_DIFF" ]; then
-            echo "No app build files changed."
-            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+          if [ "$REF_TYPE" = "tag" ]; then
+            TAG="$REF_NAME"
           else
-            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+            V="$INPUT_VERSION"
+            V="${V#v}"
+            V="$(echo "$V" | tr -d '[:space:]')"
+            if [ -z "$V" ]; then
+              echo "::error::A version input is required for manual runs (e.g. 2.0.1)."
+              exit 1
+            fi
+            TAG="v$V"
           fi
-          echo "android_changed=$([ -n "$ANDROID_DIFF" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-          echo "desktop_changed=$([ -n "$DESKTOP_DIFF" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          if ! echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "::error::Tag '$TAG' is not a semantic version like v2.0.1."
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
-  skip-release-note:
-    needs: detect-changes
-    if: needs.detect-changes.outputs.has_changes == 'false' && github.event_name == 'release'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Update release note when no files updated
+      - name: Detect signing secrets
+        id: keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "Signing: release keystore from secrets."
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set - APKs will be signed with the debug key."
+          fi
+
+      - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release edit "${{ github.event.release.tag_name }}" \
-            --notes "there is no file updated"
+          TAG="${{ steps.meta.outputs.tag }}"
+          # Re-runs replace the previous draft/release for the same tag.
+          gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" \
+            --target "$GITHUB_SHA" \
+            --title "AI Character Chat $TAG" \
+            --draft \
+            --notes "Building release APKs (arm64-v8a + armeabi-v7a)..."
 
-  build-android:
-    needs: detect-changes
-    if: needs.detect-changes.outputs.android_changed == 'true'
+  build:
+    name: Build APKs
+    needs: prepare
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
-      - name: Setup Gradle
+      # Same toolchain as the previous pipeline: Gradle 8.9 + AGP 8.5.2 + Kotlin 2.0.20.
+      - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: "8.9"
 
-      - name: Decode Release Keystore (if configured)
-        id: keystore
+      - name: Restore signing keystore
+        if: needs.prepare.outputs.signed == 'true'
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 --decode > android/app/release-keystore.jks
-            echo "signed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-          fi
+          echo "$KEYSTORE_B64" | base64 --decode > android/app/release-keystore.jks
 
-      - name: Bundle public default characters from assets/default_characters
+      - name: Bundle default characters
         run: |
           mkdir -p android/app/src/main/assets/default_characters
           cp assets/default_characters/*.json android/app/src/main/assets/default_characters/
 
-      - name: Build Android Release APK
+      - name: Build release APKs (arm64-v8a + armeabi-v7a)
         working-directory: android
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_NAME: ${{ needs.prepare.outputs.version }}
+          VERSION_CODE: ${{ inputs.versionCode }}
         run: |
-          chmod +x gradlew || true
-          gradle assembleRelease --no-daemon --console=plain
+          VERSION_ARGS="-PversionName=$VERSION_NAME"
+          if [ -n "$VERSION_CODE" ]; then
+            VERSION_ARGS="$VERSION_ARGS -PversionCode=$VERSION_CODE"
+          fi
+          gradle assembleRelease $VERSION_ARGS --no-daemon --console=plain --stacktrace
 
-      - name: Upload Android APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-apk
-          path: android/app/build/outputs/apk/release/*.apk
-
-  build-desktop:
-    needs: detect-changes
-    if: needs.detect-changes.outputs.desktop_changed == 'true'
-    runs-on: windows-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-
-      - name: Bundle public default characters for Desktop
-        shell: pwsh
+      - name: Verify APK ABIs
         run: |
-          New-Item -ItemType Directory -Force -Path desktop/assets/default_characters | Out-Null
-          Copy-Item "assets/default_characters/*.json" desktop/assets/default_characters/ -Force
+          python3 - <<'PY'
+          import glob, sys, zipfile, os
 
-      - name: Build Windows Release EXE
-        working-directory: desktop
-        run: |
-          flutter create --platforms=windows .
-          flutter pub get
-          flutter build windows --release
+          expected = {"arm64-v8a", "armeabi-v7a"}
+          apks = sorted(glob.glob("android/app/build/outputs/apk/release/*.apk"))
+          if len(apks) != 2:
+              sys.exit(f"Expected exactly 2 release APKs, found {len(apks)}: {apks}")
 
-      - name: Build Standalone Installer & Portable Single-EXE
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist-desktop | Out-Null
-
-          # 1. Standalone Installer via Inno Setup
-          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          if (!(Test-Path $iscc)) {
-            choco install innosetup -y --no-progress
-          }
-          @"
-          [Setup]
-          AppName=AI Character Chat
-          AppVersion=2.0.0
-          DefaultDirName={autopf}\AIChat
-          DefaultGroupName=AI Character Chat
-          OutputDir=dist-desktop
-          OutputBaseFilename=AIChat-Setup-x64
-          Compression=lzma2
-          SolidCompression=yes
-          ArchitecturesAllowed=x64compatible
-          ArchitecturesInstallIn64BitMode=x64compatible
-
-          [Files]
-          Source: "desktop\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-
-          [Icons]
-          Name: "{group}\AI Character Chat"; Filename: "{app}\aichat_desktop.exe"
-          Name: "{autodesktop}\AI Character Chat"; Filename: "{app}\aichat_desktop.exe"
-          "@ | Set-Content -Encoding UTF8 installer.iss
-          & $iscc installer.iss
-
-          # 2. Single-File Portable EXE using built-in .NET C# compiler (zero external downloads)
-          $zipPath = Join-Path $PWD "app.zip"
-          Compress-Archive -Path "desktop\build\windows\x64\runner\Release\*" -DestinationPath $zipPath -Force
-          @'
-          using System;
-          using System.Diagnostics;
-          using System.IO;
-          using System.IO.Compression;
-          using System.Reflection;
-
-          class PortableLauncher {
-              [STAThread]
-              static int Main(string[] args) {
-                  string baseDir = Path.Combine(
-                      Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                      "AIChat-Portable",
-                      "v2.0.0"
-                  );
-                  string exePath = Path.Combine(baseDir, "aichat_desktop.exe");
-                  if (!File.Exists(exePath)) {
-                      Directory.CreateDirectory(baseDir);
-                      string tmpZip = Path.Combine(Path.GetTempPath(), "aichat_portable_" + Guid.NewGuid().ToString("N") + ".zip");
-                      using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("app.zip"))
-                      using (FileStream fs = File.Create(tmpZip)) {
-                          s.CopyTo(fs);
-                      }
-                      ZipFile.ExtractToDirectory(tmpZip, baseDir);
-                      File.Delete(tmpZip);
+          seen = set()
+          for path in apks:
+              with zipfile.ZipFile(path) as z:
+                  abis = {
+                      name.split("/")[1]
+                      for name in z.namelist()
+                      if name.startswith("lib/") and name.count("/") >= 2
                   }
-                  var psi = new ProcessStartInfo(exePath) { WorkingDirectory = baseDir, UseShellExecute = true };
-                  Process.Start(psi);
-                  return 0;
-              }
-          }
-          '@ | Set-Content -Encoding UTF8 PortableLauncher.cs
-          $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          & $csc /target:winexe /optimize+ /out:"dist-desktop\AIChat-Portable-x64.exe" /resource:"$zipPath,app.zip" /reference:System.IO.Compression.FileSystem.dll PortableLauncher.cs
+              extra = abis - expected
+              if extra:
+                  sys.exit(f"{os.path.basename(path)} contains unexpected ABIs: {sorted(extra)}")
+              if len(abis) != 1:
+                  sys.exit(f"{os.path.basename(path)} must contain exactly one ABI, found {sorted(abis) or 'none'}")
+              abi = abis.pop()
+              seen.add(abi)
+              print(f"OK  {os.path.basename(path)}  ABI={abi}  size={os.path.getsize(path) / 1024 / 1024:.1f} MiB")
 
-      - name: Upload Windows EXE artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: desktop-windows
-          path: dist-desktop/*.exe
+          if seen != expected:
+              sys.exit(f"Missing ABIs: {sorted(expected - seen)}")
+          print("All APKs contain only arm64-v8a / armeabi-v7a.")
+          PY
 
-  publish-release:
-    needs: [detect-changes, build-android, build-desktop]
-    if: always() && needs.detect-changes.outputs.has_changes == 'true' && github.event_name == 'release'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-
-      - name: Generate SHA256SUMS.txt
+      - name: Name APKs
         run: |
-          mkdir -p final-assets
-          find release-assets -type f -exec cp {} final-assets/ \;
-          cd final-assets
-          sha256sum * > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          V="${{ needs.prepare.outputs.version }}"
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-arm64-v8a-release.apk \
+             "dist/AIChat-${V}-arm64-v8a.apk"
+          cp android/app/build/outputs/apk/release/app-armeabi-v7a-release.apk \
+             "dist/AIChat-${V}-armeabi-v7a.apk"
+          ls -lh dist
 
-      - name: Upload assets & SHA256SUMS to GitHub Release
+      - name: Upload APKs to draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "${{ github.event.release.tag_name }}" final-assets/* --clobber
+          TAG="${{ needs.prepare.outputs.tag }}"
+          for i in 1 2 3; do
+            gh release upload "$TAG" dist/*.apk --clobber && break || sleep 5
+          done
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-apks
+          path: dist/*.apk
+          retention-days: 7
+
+  publish:
+    name: Publish release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download APKs
+        uses: actions/download-artifact@v4
+        with:
+          name: release-apks
+          path: dist
+
+      - name: Generate checksums
+        run: |
+          cd dist
+          sha256sum *.apk | tee sha256sums.txt
+
+      - name: Compose release body
+        env:
+          V: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          NOTES_OVERRIDE: ${{ inputs.releaseNotes }}
+          SIGNED: ${{ needs.prepare.outputs.signed }}
+        run: |
+          if [ -n "$NOTES_OVERRIDE" ]; then
+            printf "%b\n" "$NOTES_OVERRIDE" > /tmp/notes.md
+          elif [ -f CHANGELOG.md ] && grep -q "## \[v$V\]" CHANGELOG.md; then
+            awk -v v="v$V" 'index($0, "## [" v "]") == 1 { flag=1; next } flag && /^## \[/ { exit } flag { print }' \
+              CHANGELOG.md > /tmp/notes.md
+          else
+            PREV_TAG="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
+            {
+              if [ -n "$PREV_TAG" ]; then
+                echo "Changes since $PREV_TAG:"
+                echo ""
+                git log --pretty='- %s (%h)' "$PREV_TAG..HEAD" | head -30
+              else
+                git log --pretty='- %s (%h)' -15
+              fi
+            } > /tmp/notes.md
+          fi
+
+          {
+            echo "# AI Character Chat $TAG"
+            echo ""
+            cat /tmp/notes.md
+            echo ""
+            echo "---"
+            echo ""
+            echo "## APK"
+            echo ""
+            echo "| File | Size | SHA-256 |"
+            echo "|---|---|---|"
+            while read -r hash file; do
+              size=$(du -h "dist/$file" | cut -f1)
+              echo "| \`$file\` | $size | \`$hash\` |"
+            done < dist/sha256sums.txt
+            echo ""
+            echo "- \`arm64-v8a\` — modern phones (recommended)."
+            echo "- \`armeabi-v7a\` — older 32-bit phones."
+            echo ""
+            if [ "$SIGNED" != "true" ]; then
+              echo "> **Note:** this build is signed with the debug key because the signing secrets are not configured."
+              echo "> Add \`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEYSTORE_PASSWORD\`, \`ANDROID_KEY_ALIAS\` and \`ANDROID_KEY_PASSWORD\` to get a production signature."
+              echo ""
+            fi
+            echo "---"
+            echo ""
+            echo "Minimum Android 8.0 (API 26). Connect it to a Kaggle GPU backend via Settings → Kaggle."
+          } > /tmp/release-body.md
+          cat /tmp/release-body.md
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ needs.prepare.outputs.tag }}"
+          gh release upload "$TAG" dist/sha256sums.txt --clobber
+          gh release edit "$TAG" \
+            --notes-file /tmp/release-body.md \
+            --draft=false \
+            --latest
