@@ -60,4 +60,5 @@ android/app/release-keystore.jks
 android/app/src/main/assets/default_characters/
 desktop/build/
 desktop/.dart_tool/
+desktop/assets/default_characters/
 dist-desktop/

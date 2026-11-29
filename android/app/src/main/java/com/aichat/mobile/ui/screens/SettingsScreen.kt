@@ -17,6 +17,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
 import com.aichat.mobile.data.sync.NetworkSyncManager
 import com.aichat.mobile.data.sync.SyncQrPayload
 import com.aichat.mobile.ui.MainViewModel
@@ -48,11 +49,11 @@ fun SettingsScreen(
         ) {
             when (settingsTab) {
                 0 -> KaggleSettingsSection(vm)
-                1 -> SyncQrSection()
+                1 -> SyncQrSection(vm)
                 2 -> AppearanceSection(vm, onThemeChanged)
                 3 -> AccessibilitySection(vm)
                 4 -> AiPackSection(vm)
-                5 -> NotificationsSection()
+                5 -> NotificationsSection(vm)
             }
         }
     }
@@ -97,40 +98,94 @@ fun KaggleSettingsSection(vm: MainViewModel) {
         visualTransformation = PasswordVisualTransformation(),
         modifier = Modifier.fillMaxWidth()
     )
+    val ctx = LocalContext.current
+    val kaggleJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val raw = ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            if (raw != null) {
+                vm.importKaggleJson(raw)
+                kaggleUser = store.kaggleUsername
+                kaggleKey = store.kaggleKey
+            }
+        }
+    }
+
     Spacer(modifier = Modifier.height(12.dp))
     Button(onClick = { vm.fetchKaggleTunnel() }, modifier = Modifier.fillMaxWidth()) {
         Text("Ambil Tunnel Otomatis dari Kaggle")
     }
+    Spacer(modifier = Modifier.height(8.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(
+            onClick = { kaggleJsonLauncher.launch(arrayOf("application/json", "*/*")) },
+            modifier = Modifier.weight(1f)
+        ) {
+            Text("Import kaggle.json", fontSize = 12.sp)
+        }
+        OutlinedButton(
+            onClick = { vm.shutdownKaggleKernel() },
+            modifier = Modifier.weight(1f)
+        ) {
+            Text("Shutdown Kernel", fontSize = 12.sp)
+        }
+    }
 }
 
 @Composable
-fun SyncQrSection() {
-    val qrBitmap = remember {
-        val payload = SyncQrPayload(
-            url = "http://192.168.1.15:48321/sync",
-            token = NetworkSyncManager.generateEphemeralToken(),
-            expiresAt = System.currentTimeMillis() + 300_000L,
-            deviceName = "Android-Device"
-        )
-        NetworkSyncManager.generateQrBitmap(payload, sizePx = 720)
-    }
+fun SyncQrSection(vm: MainViewModel) {
+    val payload by vm.syncQrPayload.collectAsState()
+    var manualQrInput by remember { mutableStateOf("") }
 
     Text("Sync via Network & QR", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
     Spacer(modifier = Modifier.height(8.dp))
-    Text("QR Code berukuran besar (>= 240dp) dengan Ephemeral Security Token:")
-    Spacer(modifier = Modifier.height(12.dp))
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color.White)
-            .padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = { vm.startSyncReceiver() }) {
+            Text("Buka Penerima (Buat QR)")
+        }
+        if (payload != null) {
+            OutlinedButton(onClick = { vm.stopSyncReceiver() }) {
+                Text("Tutup")
+            }
+        }
+    }
+    payload?.let { p ->
+        val qrBitmap = remember(p) { NetworkSyncManager.generateQrBitmap(p, sizePx = 720) }
+        Spacer(modifier = Modifier.height(12.dp))
+        Text("Endpoint: ${p.url}", fontSize = 12.sp)
+        Spacer(modifier = Modifier.height(8.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color.White)
+                .padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Image(
+                bitmap = qrBitmap.asImageBitmap(),
+                contentDescription = "Sync QR Code",
+                modifier = Modifier.size(250.dp)
+            )
+        }
+    }
+    Spacer(modifier = Modifier.height(16.dp))
+    Text("Mode Pengirim (Tempel JSON QR / Hasil Scan):", fontWeight = FontWeight.Medium)
+    Spacer(modifier = Modifier.height(6.dp))
+    OutlinedTextField(
+        value = manualQrInput,
+        onValueChange = { manualQrInput = it },
+        label = { Text("Payload QR JSON") },
+        modifier = Modifier.fillMaxWidth(),
+        maxLines = 3
+    )
+    Spacer(modifier = Modifier.height(8.dp))
+    Button(
+        enabled = manualQrInput.isNotBlank(),
+        onClick = { vm.sendSyncToQrJson(manualQrInput) },
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Image(
-            bitmap = qrBitmap.asImageBitmap(),
-            contentDescription = "Sync QR Code",
-            modifier = Modifier.size(250.dp)
-        )
+        Text("Kirim Data (Cek Diff SHA-256)")
     }
 }
 
@@ -254,16 +309,26 @@ fun AiPackSection(vm: MainViewModel) {
 }
 
 @Composable
-fun NotificationsSection() {
+fun NotificationsSection(vm: MainViewModel) {
+    val items by vm.notifications.collectAsState()
     Text("Notifikasi & Pesan Dev", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
     Spacer(modifier = Modifier.height(8.dp))
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text("CHANGELOG • v2.0.0", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-            Spacer(modifier = Modifier.height(4.dp))
-            Text("Rilis Native Android & Recall Anti-Putus", fontWeight = FontWeight.SemiBold)
-            Spacer(modifier = Modifier.height(4.dp))
-            Text("Mendukung streaming token langsung dari Kaggle GPU, Network QR Sync, dan backup .AIPack terenkripsi AES-256.", fontSize = 13.sp)
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        items.forEach { n ->
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        "${n.type} • ${n.publishedAt}",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(n.title, fontWeight = FontWeight.SemiBold)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(n.body, fontSize = 13.sp)
+                }
+            }
         }
     }
 }

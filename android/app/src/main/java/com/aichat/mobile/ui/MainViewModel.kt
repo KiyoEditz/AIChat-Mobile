@@ -9,9 +9,14 @@ import androidx.lifecycle.viewModelScope
 import com.aichat.mobile.data.ChatRepository
 import com.aichat.mobile.data.local.*
 import com.aichat.mobile.data.remote.*
+import com.aichat.mobile.data.sync.NetworkSyncManager
+import com.aichat.mobile.data.sync.SyncQrPayload
 import com.aichat.mobile.service.GenerationForegroundService
+import com.aichat.mobile.ui.i18n.UiLocalizer
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import java.io.File
@@ -23,6 +28,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val kaggleClient = KaggleApiClient()
     val llamaClient = LlamaStreamingClient()
     val imageClient = ImageProviderClient()
+    val notificationsClient = NotificationsClient()
+    val localizer = UiLocalizer(application).apply { loadLanguage(configStore.uiLanguageCode) }
     val repository = ChatRepository(application, db, llamaClient, configStore)
 
     val characters: StateFlow<List<CharacterEntity>> = db.characterDao().observeAll()
@@ -56,11 +63,85 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _imageSearchResults = MutableStateFlow<List<String>>(emptyList())
     val imageSearchResults: StateFlow<List<String>> = _imageSearchResults.asStateFlow()
 
+    private val _notifications = MutableStateFlow<List<DevNotification>>(emptyList())
+    val notifications: StateFlow<List<DevNotification>> = _notifications.asStateFlow()
+
+    private val _syncQrPayload = MutableStateFlow<SyncQrPayload?>(null)
+    val syncQrPayload: StateFlow<SyncQrPayload?> = _syncQrPayload.asStateFlow()
+
     init {
         viewModelScope.launch {
             DefaultCharacterSeeder.seedIfEmpty(application, db)
             autoRecallInterruptedMessages()
+            loadNotifications()
         }
+        // Automatic 60-second heartbeat to keep Kaggle GPU alive while app is open
+        viewModelScope.launch {
+            while (isActive) {
+                delay(60_000L)
+                val url = configStore.baseUrl
+                if (url.isNotBlank()) {
+                    kaggleClient.sendHeartbeat(url, configStore.apiKey)
+                }
+            }
+        }
+    }
+
+    fun loadNotifications() {
+        viewModelScope.launch {
+            _notifications.value = notificationsClient.fetchNotifications(
+                "https://raw.githubusercontent.com/KiyoEditz/AIChat-Mobile/main/notifications.json"
+            )
+        }
+    }
+
+    fun startSyncReceiver() {
+        _syncQrPayload.value = NetworkSyncManager.startReceiverServer(db, viewModelScope) { itemLabel ->
+            _statusMessage.value = "Sync diterima: $itemLabel"
+        }
+    }
+
+    fun stopSyncReceiver() {
+        NetworkSyncManager.stopReceiverServer()
+        _syncQrPayload.value = null
+    }
+
+    fun sendSyncToQrJson(rawQrJson: String) {
+        val payload = SyncQrPayload.fromJson(rawQrJson)
+        if (payload == null) {
+            _statusMessage.value = "Format QR Sync tidak valid."
+            return
+        }
+        viewModelScope.launch {
+            val res = NetworkSyncManager.sendCharactersToPeer(db, payload)
+            _statusMessage.value = res.fold(
+                onSuccess = { count -> "Sync selesai! $count item baru/diperbarui dikirim." },
+                onFailure = { "Sync gagal: ${it.message}" }
+            )
+        }
+    }
+
+    fun shutdownKaggleKernel() {
+        viewModelScope.launch {
+            val url = configStore.baseUrl
+            if (url.isBlank()) {
+                _statusMessage.value = "Tidak ada Tunnel URL aktif."
+                return@launch
+            }
+            val ok = kaggleClient.sendShutdown(url, configStore.apiKey)
+            _statusMessage.value = if (ok) "Sinyal shutdown dikirim ke Kaggle!" else "Gagal mengirim shutdown."
+        }
+    }
+
+    fun importKaggleJson(rawJson: String) {
+        val creds = kaggleClient.parseKaggleJson(rawJson)
+        if (creds == null) {
+            _statusMessage.value = "File kaggle.json tidak valid."
+            return
+        }
+        configStore.kaggleUsername = creds.first
+        configStore.kaggleKey = creds.second
+        _statusMessage.value = "Kredensial Kaggle (${creds.first}) berhasil diimpor."
     }
 
     fun clearStatusMessage() {

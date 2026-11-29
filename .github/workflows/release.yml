@@ -43,8 +43,8 @@ jobs:
             exit 0
           fi
 
-          ANDROID_DIFF=$(git diff --name-only "$PREV_TAG" HEAD -- android/ kaggle-kernel/ .github/workflows/release.yml)
-          DESKTOP_DIFF=$(git diff --name-only "$PREV_TAG" HEAD -- desktop/ kaggle-kernel/ .github/workflows/release.yml)
+          ANDROID_DIFF=$(git diff --name-only "$PREV_TAG" HEAD -- android/ assets/ kaggle-kernel/ .github/workflows/release.yml)
+          DESKTOP_DIFF=$(git diff --name-only "$PREV_TAG" HEAD -- desktop/ assets/ kaggle-kernel/ .github/workflows/release.yml)
 
           if [ -z "$ANDROID_DIFF" ] && [ -z "$DESKTOP_DIFF" ]; then
             echo "No app build files changed."
@@ -98,12 +98,10 @@ jobs:
             echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Bundle public default characters from data/characters
+      - name: Bundle public default characters from assets/default_characters
         run: |
           mkdir -p android/app/src/main/assets/default_characters
-          for f in $(git ls-files data/characters/*.json); do
-            cp "$f" android/app/src/main/assets/default_characters/
-          done
+          cp assets/default_characters/*.json android/app/src/main/assets/default_characters/
 
       - name: Build Android Release APK
         working-directory: android
@@ -134,6 +132,12 @@ jobs:
         with:
           channel: stable
 
+      - name: Bundle public default characters for Desktop
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path desktop/assets/default_characters | Out-Null
+          Copy-Item "assets/default_characters/*.json" desktop/assets/default_characters/ -Force
+
       - name: Build Windows Release EXE
         working-directory: desktop
         run: |
@@ -141,17 +145,60 @@ jobs:
           flutter pub get
           flutter build windows --release
 
-      - name: Package Windows EXE Bundle
+      - name: Build Standalone Installer & Portable Single-EXE
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-desktop | Out-Null
-          Compress-Archive -Path desktop/build/windows/x64/runner/Release/* -DestinationPath dist-desktop/aichat-windows-x64.zip -Force
 
-      - name: Upload Windows EXE artifact
+          # 1. Standalone Installer via Inno Setup
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          @"
+          [Setup]
+          AppName=AI Character Chat
+          AppVersion=2.0.0
+          DefaultDirName={autopf}\AIChat
+          DefaultGroupName=AI Character Chat
+          OutputDir=dist-desktop
+          OutputBaseFilename=AIChat-Setup-x64
+          Compression=lzma2
+          SolidCompression=yes
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+
+          [Files]
+          Source: "desktop\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+          [Icons]
+          Name: "{group}\AI Character Chat"; Filename: "{app}\aichat_desktop.exe"
+          Name: "{autodesktop}\AI Character Chat"; Filename: "{app}\aichat_desktop.exe"
+          "@ | Set-Content -Encoding UTF8 installer.iss
+          & $iscc installer.iss
+
+          # 2. Single-File Portable EXE via 7-Zip LZMA SDK SFX
+          Invoke-WebRequest -Uri "https://www.7-zip.org/a/lzma2409.7z" -OutFile "7z-lzma.7z"
+          7z x 7z-lzma.7z -o7z-lzma -y | Out-Null
+          $sfx = (Get-ChildItem -Path 7z-lzma -Filter "7zSD.sfx" -Recurse | Select-Object -First 1).FullName
+          $bundlePath = Join-Path $PWD "bundle.7z"
+          Push-Location desktop/build/windows/x64/runner/Release
+          7z a -mx=9 "$bundlePath" * | Out-Null
+          Pop-Location
+          @"
+          ;!@Install@!UTF-8!
+          Title="AI Character Chat (Portable)"
+          RunProgram="aichat_desktop.exe"
+          GUIMode="2"
+          ;!@InstallEnd@!
+          "@ | Set-Content -Encoding UTF8 sfx-config.txt
+          cmd /c copy /b "`"$sfx`"" + sfx-config.txt + "`"$bundlePath`"" "dist-desktop\AIChat-Portable-x64.exe"
+
+      - name: Upload Windows EXE artifacts
         uses: actions/upload-artifact@v4
         with:
           name: desktop-windows
-          path: dist-desktop/aichat-windows-x64.zip
+          path: dist-desktop/*.exe
 
   publish-release:
     needs: [detect-changes, build-android, build-desktop]

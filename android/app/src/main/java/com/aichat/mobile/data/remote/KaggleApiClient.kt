@@ -31,6 +31,43 @@ class KaggleApiClient(
         return "Basic " + Base64.encodeToString(raw, Base64.NO_WRAP)
     }
 
+    fun parseKaggleJson(rawJson: String): Pair<String, String>? = runCatching {
+        val json = JSONObject(rawJson)
+        val u = json.getString("username").trim()
+        val k = json.getString("key").trim()
+        if (u.isNotEmpty() && k.isNotEmpty()) u to k else null
+    }.getOrNull()
+
+    suspend fun pushAndStartKernel(
+        username: String,
+        key: String,
+        kernelScript: String,
+        kernelSlug: String = "aichat-kaggle-server"
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = JSONObject().apply {
+                put("slug", "$username/$kernelSlug")
+                put("newTitle", "aichat kaggle server")
+                put("text", kernelScript)
+                put("language", "python")
+                put("kernelType", "script")
+                put("isPrivate", true)
+                put("enableGpu", true)
+                put("enableInternet", true)
+            }
+            val req = Request.Builder()
+                .url("https://www.kaggle.com/api/v1/kernels/push")
+                .header("Authorization", authHeader(username, key))
+                .header("Content-Type", "application/json")
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Kaggle push HTTP ${resp.code}: ${resp.body?.string()}")
+                "Kernel push submitted"
+            }
+        }
+    }
+
     suspend fun getKernelStatus(
         username: String,
         key: String,
