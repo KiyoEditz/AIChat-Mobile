@@ -5,6 +5,38 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+// ---------------------------------------------------------------------------
+// Release versioning
+// CI passes -PversionName=<tag without v> and optionally -PversionCode=<n>.
+// Local builds fall back to the values below.
+// ---------------------------------------------------------------------------
+val fallbackVersionName = "2.0.0"
+
+fun deriveVersionCode(name: String): Int {
+    val parts = name.substringBefore("-").split(".").mapNotNull { it.toIntOrNull() }
+    val major = parts.getOrNull(0) ?: 0
+    val minor = parts.getOrNull(1) ?: 0
+    val patch = parts.getOrNull(2) ?: 0
+    return (major * 10000 + minor * 100 + patch).coerceAtLeast(1)
+}
+
+val releaseVersionName: String =
+    (project.findProperty("versionName") as String?)?.removePrefix("v")?.trim()
+        ?.takeIf { it.isNotEmpty() } ?: fallbackVersionName
+
+val releaseVersionCode: Int =
+    (project.findProperty("versionCode") as String?)?.toIntOrNull()
+        ?: deriveVersionCode(releaseVersionName)
+
+val releaseKeystoreFile = file("release-keystore.jks")
+if (!releaseKeystoreFile.exists()) {
+    logger.warn(
+        "release-keystore.jks not found: release APKs will be signed with the debug key. " +
+            "Set ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / " +
+            "ANDROID_KEY_PASSWORD in CI for a production signature."
+    )
+}
+
 android {
     namespace = "com.aichat.mobile"
     compileSdk = 35
@@ -13,15 +45,14 @@ android {
         applicationId = "com.aichat.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "2.0.0"
+        versionCode = releaseVersionCode
+        versionName = releaseVersionName
     }
 
     signingConfigs {
-        create("release") {
-            val keystoreFile = file("release-keystore.jks")
-            if (keystoreFile.exists()) {
-                storeFile = keystoreFile
+        if (releaseKeystoreFile.exists()) {
+            create("release") {
+                storeFile = releaseKeystoreFile
                 storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("ANDROID_KEY_ALIAS")
                 keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
@@ -37,10 +68,22 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            val keystoreFile = file("release-keystore.jks")
-            if (keystoreFile.exists()) {
-                signingConfig = signingConfigs.getByName("release")
+            signingConfig = if (releaseKeystoreFile.exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                // Keeps CI builds installable; replace with the release key for production.
+                signingConfigs.getByName("debug")
             }
+        }
+    }
+
+    // Only two ABIs are shipped: modern phones (arm64-v8a) and older 32-bit phones (armeabi-v7a).
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
         }
     }
 
