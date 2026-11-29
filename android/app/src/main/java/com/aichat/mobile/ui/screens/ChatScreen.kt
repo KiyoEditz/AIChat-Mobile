@@ -13,7 +13,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -33,12 +32,10 @@ fun ChatScreen(vm: MainViewModel) {
     val characters by vm.characters.collectAsState()
     val personas by vm.personas.collectAsState()
     val isGenerating by vm.isGenerating.collectAsState()
-    val sampler by vm.samplerConfig.collectAsState()
 
     var inputText by remember { mutableStateOf("") }
     var editingMsg by remember { mutableStateOf<MessageEntity?>(null) }
     var showMemorySheet by remember { mutableStateOf(false) }
-    var showSamplerSheet by remember { mutableStateOf(false) }
     var showTurnSheet by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
@@ -75,9 +72,6 @@ fun ChatScreen(vm: MainViewModel) {
                 }
                 IconButton(onClick = { showMemorySheet = true }) {
                     Icon(Icons.Default.Psychology, contentDescription = "Memori & Persona")
-                }
-                IconButton(onClick = { showSamplerSheet = true }) {
-                    Icon(Icons.Default.Tune, contentDescription = "Sampler DRY")
                 }
             }
         )
@@ -209,28 +203,6 @@ fun ChatScreen(vm: MainViewModel) {
                         showMemorySheet = false
                     }) { Text(p.name) }
                 }
-                Spacer(modifier = Modifier.height(16.dp))
-            }
-        }
-    }
-
-    if (showSamplerSheet) {
-        ModalBottomSheet(onDismissRequest = { showSamplerSheet = false }) {
-            var temp by remember { mutableFloatStateOf(sampler.temperature.toFloat()) }
-            var dryMult by remember { mutableFloatStateOf(sampler.dryMultiplier.toFloat()) }
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Parameter Sampling (llama-server 1:1)", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
-                Text("Temperature: ${"%.2f".format(temp)}")
-                Slider(value = temp, onValueChange = { temp = it }, valueRange = 0.1f..1.5f)
-                Text("DRY Multiplier (Anti-Repetisi): ${"%.2f".format(dryMult)}")
-                Slider(value = dryMult, onValueChange = { dryMult = it }, valueRange = 0f..2.0f)
-                Button(
-                    onClick = {
-                        vm.updateSampler(sampler.copy(temperature = temp.toDouble(), dryMultiplier = dryMult.toDouble()))
-                        showSamplerSheet = false
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Terapkan Sampler") }
                 Spacer(modifier = Modifier.height(16.dp))
             }
         }

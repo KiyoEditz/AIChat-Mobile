@@ -51,6 +51,7 @@ class PersonaItem {
   String age;
   String height;
   String weight;
+  Map<String, String> extraAttributes;
 
   PersonaItem({
     required this.id,
@@ -59,7 +60,8 @@ class PersonaItem {
     this.age = '',
     this.height = '',
     this.weight = '',
-  });
+    Map<String, String>? extraAttributes,
+  }) : extraAttributes = extraAttributes ?? {};
 }
 
 class ChatSessionItem {
@@ -248,8 +250,16 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
   };
 
   // Appearance & Accessibility & Backup
-  String _themeMode = 'dark';
-  double _chatFontSize = 15.5;
+  String _themeMode = 'dark'; // 'system' | 'dark' | 'light'
+  String _fontSizePreset = 'medium'; // 'small' | 'medium' | 'large'
+  double get _chatFontSize =>
+      _fontSizePreset == 'small' ? 14.0 : (_fontSizePreset == 'large' ? 18.0 : 16.0);
+  Color _draftAccent = const Color(0xFF5E9E8B);
+  Color _draftBg = const Color(0xFF0E1013);
+  String _personaExtraKey = 'Pekerjaan';
+  String _personaExtraVal = '';
+  bool _personaSavedIndicator = false;
+  bool _themeSavedIndicator = false;
   String _uiLang = 'ID';
   bool _autoTranslateUi = false;
   String _imageProvider = 'pinterest';
@@ -917,12 +927,7 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
                 icon: const Icon(Icons.psychology_outlined, size: 20),
                 onPressed: () => _showMemoryModal(sess),
               ),
-              IconButton(
-                tooltip: 'Sampler (DRY)',
-                icon: const Icon(Icons.tune, size: 19),
-                onPressed: _showSamplerModal,
-              ),
-              const SizedBox(width: 4),
+              const SizedBox(width: 6),
               FilledButton.tonalIcon(
                 onPressed: () {
                   if (_selectedChar != null) _openCharacter(_selectedChar!, forceNewSession: true);
@@ -1288,63 +1293,493 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
           ],
         );
 
-      case 2: // Persona
+      case 2: // Persona (Matches public/settings.html 1:1)
+        final activeP = _selectedPersona ?? _personas.first;
+        final activeIdx = _personas.indexOf(activeP) + 1;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('User Personas ({{user}})', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-            const SizedBox(height: 12),
-            ..._personas.map((p) => ListTile(
-                  title: Text(p.name),
-                  subtitle: Text('${p.gender} • ${p.age} thn'),
-                  trailing: Radio<String>(
-                    value: p.id,
-                    groupValue: _selectedPersona?.id,
-                    onChanged: (_) => setState(() => _selectedPersona = p),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('User Personas', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Manage the identities you use when conversing with characters or groups. Each character or group can remember a specific persona.',
+                        style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.7)),
+                      ),
+                    ],
                   ),
-                )),
-          ],
-        );
-
-      case 3: // Appearance (matching settings.html palettes + 12 languages)
-        final palettes = [
-          ('Obsidian & Verdigris', true, const Color(0xFF5E9E8B), const Color(0xFF0E1013)),
-          ('Slate & Nord Blue', true, const Color(0xFF6488A8), const Color(0xFF0F1318)),
-          ('Warm Peat & Amber', true, const Color(0xFFC88A4B), const Color(0xFF141210)),
-          ('Deep Forest & Moss', true, const Color(0xFF689D6A), const Color(0xFF101412)),
-          ('Crimson Ink & Rose', true, const Color(0xFFB86B77), const Color(0xFF141012)),
-          ('Alabaster & Deep Pine', false, const Color(0xFF2F6F5E), const Color(0xFFF6F7F8)),
-        ];
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Appearance & Theme', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-            const SizedBox(height: 12),
-            const Text('Curated Palettes:', style: TextStyle(fontWeight: FontWeight.w500)),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: palettes.map((p) {
-                return ActionChip(
-                  avatar: CircleAvatar(backgroundColor: p.$3),
-                  label: Text(p.$1),
+                ),
+                const SizedBox(width: 12),
+                OutlinedButton(
                   onPressed: () {
-                    setState(() => _themeMode = p.$2 ? 'dark' : 'light');
-                    widget.onThemeChanged(p.$2, p.$3, p.$4);
+                    final newP = PersonaItem(id: 'persona_${DateTime.now().millisecondsSinceEpoch}', name: 'New Persona');
+                    setState(() {
+                      _personas.add(newP);
+                      _selectedPersona = newP;
+                      _personaSavedIndicator = false;
+                    });
                   },
+                  child: const Text('+ New Persona'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            // Horizontal Persona Selector Cards
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: _personas.map((p) {
+                final isSel = p.id == activeP.id;
+                return InkWell(
+                  onTap: () => setState(() {
+                    _selectedPersona = p;
+                    _personaSavedIndicator = false;
+                  }),
+                  borderRadius: BorderRadius.circular(10),
+                  child: Container(
+                    width: 170,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: isSel ? widget.accentColor.withValues(alpha: 0.14) : Theme.of(context).colorScheme.surface,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: isSel ? widget.accentColor : Theme.of(context).dividerColor,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${p.gender}${p.age.isNotEmpty ? ' • ${p.age}' : ''}',
+                          style: TextStyle(fontSize: 11.5, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.65)),
+                        ),
+                      ],
+                    ),
+                  ),
                 );
               }).toList(),
             ),
             const SizedBox(height: 16),
-            Text('Font Size: ${_chatFontSize.toInt()}px'),
-            Slider(
-              value: _chatFontSize,
-              min: 13,
-              max: 20,
-              onChanged: (v) => setState(() => _chatFontSize = v),
+            // Persona Editor Card
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surface,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Theme.of(context).dividerColor),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      _badge('Persona #$activeIdx'),
+                      const Spacer(),
+                      if (_personas.length > 1)
+                        OutlinedButton(
+                          style: OutlinedButton.styleFrom(foregroundColor: const Color(0xFFD96B6B)),
+                          onPressed: () {
+                            setState(() {
+                              _personas.remove(activeP);
+                              _selectedPersona = _personas.first;
+                            });
+                          },
+                          child: const Text('Delete Persona'),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Container(
+                        width: 72,
+                        height: 72,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Theme.of(context).dividerColor),
+                          color: widget.accentColor.withValues(alpha: 0.10),
+                        ),
+                        alignment: Alignment.center,
+                        child: Text(activeP.name.isNotEmpty ? activeP.name.substring(0, 1).toUpperCase() : 'U',
+                            style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w600)),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: TextFormField(
+                          key: ValueKey('pname_${activeP.id}'),
+                          initialValue: activeP.name,
+                          onChanged: (v) => activeP.name = v,
+                          decoration: const InputDecoration(
+                            labelText: 'Name',
+                            helperText: 'Used by characters to address you in conversation',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          key: ValueKey('page_${activeP.id}'),
+                          initialValue: activeP.age,
+                          onChanged: (v) => activeP.age = v,
+                          decoration: const InputDecoration(labelText: 'Age', hintText: '20'),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          key: ValueKey('pgender_${activeP.id}'),
+                          initialValue: activeP.gender,
+                          decoration: const InputDecoration(labelText: 'Gender'),
+                          items: const [
+                            DropdownMenuItem(value: 'Male', child: Text('Male')),
+                            DropdownMenuItem(value: 'Female', child: Text('Female')),
+                            DropdownMenuItem(value: 'Non-binary', child: Text('Non-binary')),
+                          ],
+                          onChanged: (v) => setState(() => activeP.gender = v ?? 'Male'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          key: ValueKey('pheight_${activeP.id}'),
+                          initialValue: activeP.height,
+                          onChanged: (v) => activeP.height = v,
+                          decoration: const InputDecoration(labelText: 'Height (cm)', hintText: '175'),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: TextFormField(
+                          key: ValueKey('pweight_${activeP.id}'),
+                          initialValue: activeP.weight,
+                          onChanged: (v) => activeP.weight = v,
+                          decoration: const InputDecoration(labelText: 'Weight (kg)', hintText: '65'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  const Text('Additional Attributes (Optional)', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 8),
+                  if (activeP.extraAttributes.isNotEmpty)
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: activeP.extraAttributes.entries
+                          .map((e) => Chip(
+                                label: Text('${e.key}: ${e.value}'),
+                                onDeleted: () => setState(() => activeP.extraAttributes.remove(e.key)),
+                              ))
+                          .toList(),
+                    ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      SizedBox(
+                        width: 150,
+                        child: DropdownButtonFormField<String>(
+                          initialValue: _personaExtraKey,
+                          items: const [
+                            DropdownMenuItem(value: 'Pekerjaan', child: Text('Occupation')),
+                            DropdownMenuItem(value: 'Hobi', child: Text('Hobby')),
+                            DropdownMenuItem(value: 'Status', child: Text('Status')),
+                            DropdownMenuItem(value: 'Kepribadian', child: Text('Personality')),
+                          ],
+                          onChanged: (v) => setState(() => _personaExtraKey = v ?? 'Pekerjaan'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          onChanged: (v) => _personaExtraVal = v,
+                          decoration: const InputDecoration(hintText: 'Attribute value...'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton(
+                        onPressed: () {
+                          if (_personaExtraVal.trim().isEmpty) return;
+                          setState(() {
+                            activeP.extraAttributes[_personaExtraKey] = _personaExtraVal.trim();
+                            _personaExtraVal = '';
+                          });
+                        },
+                        child: const Text('+ Add'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                  Row(
+                    children: [
+                      FilledButton(
+                        onPressed: () => setState(() => _personaSavedIndicator = true),
+                        child: const Text('Save Persona'),
+                      ),
+                      const SizedBox(width: 12),
+                      if (_personaSavedIndicator)
+                        Text('● Saved', style: TextStyle(color: widget.accentColor, fontSize: 13)),
+                    ],
+                  ),
+                ],
+              ),
             ),
-            const SizedBox(height: 12),
+          ],
+        );
+
+      case 3: // Appearance (Matches public/settings.html 1:1)
+        final palettes = [
+          ('Obsidian & Verdigris (Default)', true, const Color(0xFF5E9E8B), const Color(0xFF0E1013)),
+          ('Slate & Nord Blue', true, const Color(0xFF6488A8), const Color(0xFF0F1318)),
+          ('Warm Peat & Amber', true, const Color(0xFFC88A4B), const Color(0xFF141210)),
+          ('Deep Forest & Moss', true, const Color(0xFF689D6A), const Color(0xFF101412)),
+          ('Crimson Ink & Rose', true, const Color(0xFFB86B77), const Color(0xFF141012)),
+          ('Alabaster & Deep Pine (Light)', false, const Color(0xFF2F6F5E), const Color(0xFFF6F7F8)),
+        ];
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Appearance & Theme', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 4),
+            Text(
+              'Calm, low-glare surfaces designed for long reading sessions. System mode is the default; switch modes or customize the surface and accent colors below.',
+              style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.7)),
+            ),
+            const SizedBox(height: 18),
+            // Theme segmented bar: System | Dark | Light
+            Row(
+              children: [
+                const SizedBox(width: 90, child: Text('Theme:', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500))),
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(value: 'system', label: Text('System')),
+                    ButtonSegment(value: 'dark', label: Text('Dark')),
+                    ButtonSegment(value: 'light', label: Text('Light')),
+                  ],
+                  selected: {_themeMode},
+                  onSelectionChanged: (s) {
+                    final m = s.first;
+                    setState(() => _themeMode = m);
+                    final isDark = m != 'light';
+                    widget.onThemeChanged(isDark, _draftAccent, isDark ? const Color(0xFF0E1013) : const Color(0xFFF8F6F1));
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            // Font size segmented bar: Small | Medium | Large
+            Row(
+              children: [
+                const SizedBox(width: 90, child: Text('Font size:', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500))),
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(value: 'small', label: Text('Small')),
+                    ButtonSegment(value: 'medium', label: Text('Medium')),
+                    ButtonSegment(value: 'large', label: Text('Large')),
+                  ],
+                  selected: {_fontSizePreset},
+                  onSelectionChanged: (s) => setState(() => _fontSizePreset = s.first),
+                ),
+              ],
+            ),
+            const SizedBox(height: 18),
+            // Picker cards: Primary accent & Base surface
+            Row(
+              children: [
+                Expanded(
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.surface,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Theme.of(context).dividerColor),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(width: 34, height: 34, decoration: BoxDecoration(color: _draftAccent, borderRadius: BorderRadius.circular(8))),
+                        const SizedBox(width: 12),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Primary accent', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                            Text('#${_draftAccent.toARGB32().toRadixString(16).substring(2).toUpperCase()}',
+                                style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.65))),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.surface,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Theme.of(context).dividerColor),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 34,
+                          height: 34,
+                          decoration: BoxDecoration(
+                            color: _draftBg,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: Theme.of(context).dividerColor),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Base surface', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                            Text('#${_draftBg.toARGB32().toRadixString(16).substring(2).toUpperCase()}',
+                                style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.65))),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            // Curated palettes swatches (two-tone circles matching settings.html)
+            Row(
+              children: [
+                const Text('Curated palettes:', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
+                const SizedBox(width: 12),
+                ...palettes.map((p) {
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 10),
+                    child: Tooltip(
+                      message: p.$1,
+                      child: InkWell(
+                        onTap: () {
+                          setState(() {
+                            _themeMode = p.$2 ? 'dark' : 'light';
+                            _draftAccent = p.$3;
+                            _draftBg = p.$4;
+                            _themeSavedIndicator = false;
+                          });
+                          widget.onThemeChanged(p.$2, p.$3, p.$4);
+                        },
+                        borderRadius: BorderRadius.circular(999),
+                        child: Container(
+                          width: 30,
+                          height: 30,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [p.$3, p.$4],
+                              stops: const [0.5, 0.5],
+                            ),
+                            border: Border.all(color: Theme.of(context).dividerColor, width: 1.5),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+              ],
+            ),
+            const SizedBox(height: 18),
+            Row(
+              children: [
+                FilledButton(
+                  onPressed: () {
+                    DesktopDb.setSetting('themeMode', _themeMode);
+                    DesktopDb.setSetting('fontSizePreset', _fontSizePreset);
+                    setState(() => _themeSavedIndicator = true);
+                  },
+                  child: const Text('Apply & Save'),
+                ),
+                const SizedBox(width: 10),
+                OutlinedButton(
+                  onPressed: () {
+                    setState(() {
+                      _themeMode = 'dark';
+                      _fontSizePreset = 'medium';
+                      _draftAccent = const Color(0xFF5E9E8B);
+                      _draftBg = const Color(0xFF0E1013);
+                    });
+                    widget.onThemeChanged(true, _draftAccent, _draftBg);
+                  },
+                  child: const Text('Reset to Default'),
+                ),
+                const SizedBox(width: 12),
+                if (_themeSavedIndicator)
+                  Text('● Saved', style: TextStyle(color: widget.accentColor, fontSize: 13)),
+              ],
+            ),
+            const SizedBox(height: 22),
+            const Text('Live preview', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surface,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Theme.of(context).dividerColor),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _EditorialBubble(
+                    msg: ChatMessageItem(
+                      id: 'prev1',
+                      isUser: false,
+                      alternates: ['The rain outside has settled into a quiet mist. Tell me what you would like to explore next.'],
+                    ),
+                    fontSize: _chatFontSize,
+                    accent: widget.accentColor,
+                    onEdit: () {},
+                    onDelete: () {},
+                  ),
+                  _EditorialBubble(
+                    msg: ChatMessageItem(
+                      id: 'prev2',
+                      isUser: true,
+                      alternates: ['Let\'s review the notes from our last chapter.'],
+                    ),
+                    fontSize: _chatFontSize,
+                    accent: widget.accentColor,
+                    onEdit: () {},
+                    onDelete: () {},
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      FilledButton(onPressed: () {}, child: const Text('Send')),
+                      const SizedBox(width: 8),
+                      OutlinedButton(onPressed: () {}, child: const Text('Regenerate')),
+                      const SizedBox(width: 10),
+                      Chip(label: const Text('● Connected', style: TextStyle(fontSize: 11.5))),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 18),
             DropdownButtonFormField<String>(
               initialValue: _uiLang,
               decoration: const InputDecoration(labelText: 'UI Language (12 Languages)'),
@@ -1354,6 +1789,7 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
               onChanged: (v) async {
                 final code = v ?? 'ID';
                 await _l10n.load(code);
+                await DesktopDb.setSetting('uiLang', code);
                 setState(() => _uiLang = code);
               },
             ),
@@ -1632,34 +2068,6 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
               },
               child: const Text('Save'),
             ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _showSamplerModal() {
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          title: const Text('Sampler Parameters (llama-server 1:1)'),
-          content: SizedBox(
-            width: 400,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text('Temperature: ${_temperature.toStringAsFixed(2)}'),
-                Slider(value: _temperature, min: 0.1, max: 1.5, onChanged: (v) => setLocal(() => _temperature = v)),
-                Text('Top P: ${_topP.toStringAsFixed(2)}'),
-                Slider(value: _topP, min: 0.1, max: 1.0, onChanged: (v) => setLocal(() => _topP = v)),
-                Text('DRY Multiplier: ${_dryMultiplier.toStringAsFixed(2)}'),
-                Slider(value: _dryMultiplier, min: 0.0, max: 2.0, onChanged: (v) => setLocal(() => _dryMultiplier = v)),
-              ],
-            ),
-          ),
-          actions: [
-            FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Done')),
           ],
         ),
       ),
