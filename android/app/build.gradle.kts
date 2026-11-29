@@ -88,6 +88,7 @@ dependencies {
     // QR Code Generation & On-Device Translation (Accessibility)
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.google.mlkit:translate:17.0.3")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.1")
 
     // Background Work (Notifications & Periodic Tasks)
     implementation("androidx.work:work-runtime-ktx:2.9.1")

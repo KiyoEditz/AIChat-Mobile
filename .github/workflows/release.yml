@@ -177,22 +177,43 @@ jobs:
           "@ | Set-Content -Encoding UTF8 installer.iss
           & $iscc installer.iss
 
-          # 2. Single-File Portable EXE via 7-Zip LZMA SDK SFX
-          Invoke-WebRequest -Uri "https://www.7-zip.org/a/lzma2409.7z" -OutFile "7z-lzma.7z"
-          7z x 7z-lzma.7z -o7z-lzma -y | Out-Null
-          $sfx = (Get-ChildItem -Path 7z-lzma -Filter "7zSD.sfx" -Recurse | Select-Object -First 1).FullName
-          $bundlePath = Join-Path $PWD "bundle.7z"
-          Push-Location desktop/build/windows/x64/runner/Release
-          7z a -mx=9 "$bundlePath" * | Out-Null
-          Pop-Location
-          @"
-          ;!@Install@!UTF-8!
-          Title="AI Character Chat (Portable)"
-          RunProgram="aichat_desktop.exe"
-          GUIMode="2"
-          ;!@InstallEnd@!
-          "@ | Set-Content -Encoding UTF8 sfx-config.txt
-          cmd /c copy /b "`"$sfx`"" + sfx-config.txt + "`"$bundlePath`"" "dist-desktop\AIChat-Portable-x64.exe"
+          # 2. Single-File Portable EXE using built-in .NET C# compiler (zero external downloads)
+          $zipPath = Join-Path $PWD "app.zip"
+          Compress-Archive -Path "desktop\build\windows\x64\runner\Release\*" -DestinationPath $zipPath -Force
+          @'
+          using System;
+          using System.Diagnostics;
+          using System.IO;
+          using System.IO.Compression;
+          using System.Reflection;
+
+          class PortableLauncher {
+              [STAThread]
+              static int Main(string[] args) {
+                  string baseDir = Path.Combine(
+                      Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                      "AIChat-Portable",
+                      "v2.0.0"
+                  );
+                  string exePath = Path.Combine(baseDir, "aichat_desktop.exe");
+                  if (!File.Exists(exePath)) {
+                      Directory.CreateDirectory(baseDir);
+                      string tmpZip = Path.Combine(Path.GetTempPath(), "aichat_portable_" + Guid.NewGuid().ToString("N") + ".zip");
+                      using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("app.zip"))
+                      using (FileStream fs = File.Create(tmpZip)) {
+                          s.CopyTo(fs);
+                      }
+                      ZipFile.ExtractToDirectory(tmpZip, baseDir);
+                      File.Delete(tmpZip);
+                  }
+                  var psi = new ProcessStartInfo(exePath) { WorkingDirectory = baseDir, UseShellExecute = true };
+                  Process.Start(psi);
+                  return 0;
+              }
+          }
+          '@ | Set-Content -Encoding UTF8 PortableLauncher.cs
+          $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $csc /target:winexe /optimize+ /out:"dist-desktop\AIChat-Portable-x64.exe" /resource:"$zipPath,app.zip" /reference:System.IO.Compression.FileSystem.dll PortableLauncher.cs
 
       - name: Upload Windows EXE artifacts
         uses: actions/upload-artifact@v4
