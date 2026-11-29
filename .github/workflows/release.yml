@@ -43,8 +43,8 @@ jobs:
             exit 0
           fi
 
-          ANDROID_DIFF=$(git diff --name-only "$PREV_TAG" HEAD -- android/ kaggle-kernel/)
-          DESKTOP_DIFF=$(git diff --name-only "$PREV_TAG" HEAD -- desktop/ kaggle-kernel/)
+          ANDROID_DIFF=$(git diff --name-only "$PREV_TAG" HEAD -- android/ kaggle-kernel/ .github/workflows/release.yml)
+          DESKTOP_DIFF=$(git diff --name-only "$PREV_TAG" HEAD -- desktop/ kaggle-kernel/ .github/workflows/release.yml)
 
           if [ -z "$ANDROID_DIFF" ] && [ -z "$DESKTOP_DIFF" ]; then
             echo "No app build files changed."
@@ -83,6 +83,8 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
 
       - name: Decode Release Keystore (if configured)
         id: keystore
@@ -111,7 +113,7 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x gradlew || true
-          gradle assembleRelease --no-daemon
+          gradle assembleRelease --no-daemon --console=plain
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
@@ -135,6 +137,7 @@ jobs:
       - name: Build Windows Release EXE
         working-directory: desktop
         run: |
+          flutter create --platforms=windows .
           flutter pub get
           flutter build windows --release
 
