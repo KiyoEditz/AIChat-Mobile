@@ -5,18 +5,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show AssetManifest, rootBundle;
 import 'package:http/http.dart' as http;
 import 'package:qr_flutter/qr_flutter.dart';
+import 'l10n.dart';
 
 void main() {
   runApp(const AiChatDesktopApp());
 }
 
 class CharacterItem {
-  final String id;
-  final String name;
-  final String personality;
-  final String systemPrompt;
-  final String firstMessage;
-  final Uint8List? avatarBytes;
+  String id;
+  String name;
+  String personality;
+  String systemPrompt;
+  String firstMessage;
+  Uint8List? avatarBytes;
 
   CharacterItem({
     required this.id,
@@ -25,6 +26,54 @@ class CharacterItem {
     required this.systemPrompt,
     required this.firstMessage,
     this.avatarBytes,
+  });
+}
+
+class GroupItem {
+  String id;
+  String name;
+  String scenario;
+  List<String> memberIds;
+
+  GroupItem({
+    required this.id,
+    required this.name,
+    required this.scenario,
+    required this.memberIds,
+  });
+}
+
+class PersonaItem {
+  String id;
+  String name;
+  String gender;
+  String age;
+  String height;
+  String weight;
+
+  PersonaItem({
+    required this.id,
+    required this.name,
+    this.gender = 'Male',
+    this.age = '',
+    this.height = '',
+    this.weight = '',
+  });
+}
+
+class ChatSessionItem {
+  String id;
+  String targetId;
+  bool isGroup;
+  String title;
+  List<ChatMessageItem> messages;
+
+  ChatSessionItem({
+    required this.id,
+    required this.targetId,
+    required this.isGroup,
+    required this.title,
+    required this.messages,
   });
 }
 
@@ -61,12 +110,16 @@ class AiChatDesktopApp extends StatefulWidget {
 class _AiChatDesktopAppState extends State<AiChatDesktopApp> {
   bool _isDark = true;
   Color _accentColor = const Color(0xFF5E9E8B);
+  Color _bgColor = const Color(0xFF0E1013);
 
   @override
   Widget build(BuildContext context) {
-    final bg = _isDark ? const Color(0xFF0E1013) : const Color(0xFFF8F6F1);
-    final surface = _isDark ? const Color(0xFF171A1F) : Colors.white;
-    final textPrimary = _isDark ? const Color(0xFFECEAE4) : const Color(0xFF1D2024);
+    final surface = _isDark
+        ? Color.lerp(_bgColor, Colors.white, 0.04)!
+        : Colors.white;
+    // Calm low-glare text color (matches public/styles.css, avoids harsh pure white)
+    final textPrimary = _isDark ? const Color(0xFFD8D5CD) : const Color(0xFF1F2328);
+    final subtleBorder = textPrimary.withValues(alpha: 0.09);
 
     return MaterialApp(
       title: 'AI Character Chat — Local',
@@ -74,7 +127,8 @@ class _AiChatDesktopAppState extends State<AiChatDesktopApp> {
       theme: ThemeData(
         brightness: _isDark ? Brightness.dark : Brightness.light,
         useMaterial3: true,
-        scaffoldBackgroundColor: bg,
+        scaffoldBackgroundColor: _bgColor,
+        dividerColor: subtleBorder,
         colorScheme: ColorScheme(
           brightness: _isDark ? Brightness.dark : Brightness.light,
           primary: _accentColor,
@@ -86,13 +140,27 @@ class _AiChatDesktopAppState extends State<AiChatDesktopApp> {
           surface: surface,
           onSurface: textPrimary,
         ),
+        inputDecorationTheme: InputDecorationTheme(
+          filled: true,
+          fillColor: _isDark ? const Color(0xFF14171C) : const Color(0xFFF3F1EC),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(8),
+            borderSide: BorderSide(color: subtleBorder),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(8),
+            borderSide: BorderSide(color: _accentColor.withValues(alpha: 0.7)),
+          ),
+        ),
       ),
       home: DesktopMainScreen(
         isDark: _isDark,
         accentColor: _accentColor,
-        onThemeChanged: (dark, accent) => setState(() {
+        bgColor: _bgColor,
+        onThemeChanged: (dark, accent, bg) => setState(() {
           _isDark = dark;
           _accentColor = accent;
+          _bgColor = bg;
         }),
       ),
     );
@@ -102,12 +170,14 @@ class _AiChatDesktopAppState extends State<AiChatDesktopApp> {
 class DesktopMainScreen extends StatefulWidget {
   final bool isDark;
   final Color accentColor;
-  final void Function(bool dark, Color accent) onThemeChanged;
+  final Color bgColor;
+  final void Function(bool dark, Color accent, Color bg) onThemeChanged;
 
   const DesktopMainScreen({
     super.key,
     required this.isDark,
     required this.accentColor,
+    required this.bgColor,
     required this.onThemeChanged,
   });
 
@@ -116,33 +186,84 @@ class DesktopMainScreen extends StatefulWidget {
 }
 
 class _DesktopMainScreenState extends State<DesktopMainScreen> {
+  final DesktopL10n _l10n = DesktopL10n();
+
   int _sidebarTab = 0; // 0 = Characters, 1 = Group Chats
   bool _showSettings = false;
   int _settingsTab = 0;
 
   String _searchQuery = '';
   final List<CharacterItem> _characters = [];
+  final List<GroupItem> _groups = [];
+  final List<PersonaItem> _personas = [
+    PersonaItem(id: 'default_persona', name: 'User', gender: 'Male', age: '20'),
+  ];
+  PersonaItem? _selectedPersona;
+
   CharacterItem? _selectedChar;
-  final Map<String, List<ChatMessageItem>> _chatHistories = {};
+  GroupItem? _selectedGroup;
+  final List<ChatSessionItem> _sessions = [];
+  ChatSessionItem? _activeSession;
+
+  // Memory per targetId
+  final Map<String, String> _memories = {};
+  final Map<String, String> _activePersonaPerTarget = {};
+
   final TextEditingController _inputCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
 
-  // Config & Kaggle
+  // Configuration (matching scripts/settings.html)
   String _baseUrl = '';
   String _apiKey = 'sk-kaggle-local';
+  String _modelAlias = 'character1';
+  bool _revealApiKey = false;
   String _kaggleUser = '';
   String _kaggleKey = '';
-  bool _isGenerating = false;
+  bool _revealKaggleKey = false;
+  String _kaggleKernelSlug = 'aichat-kaggle-server';
+  String _kaggleDatasetSlug = 'aichat-kaggle-tunnel';
+  bool _heartbeatEnabled = true;
+  bool _sseStreamingEnabled = true;
+  bool _foregroundEnabled = true;
+  bool _recallEnabled = true;
+  String _connectionTestMsg = '';
 
-  // Accessibility & Appearance
+  // Sampler
+  double _temperature = 0.8;
+  double _topP = 0.95;
+  double _dryMultiplier = 0.8;
+  int _maxTokens = 1024;
+
+  // Sync QR
+  bool _syncExposeTunnel = false;
+  bool _syncCheckDiff = true;
+  final Map<String, bool> _syncCategories = {
+    'Characters': true,
+    'Personas': true,
+    'Private Chats': true,
+    'Group Chats': true,
+    'Memory & Summary': true,
+    'Avatars (Images)': true,
+  };
+
+  // Appearance & Accessibility & Backup
+  String _themeMode = 'dark';
+  double _chatFontSize = 15.5;
+  String _uiLang = 'ID';
   bool _autoTranslateUi = false;
   String _imageProvider = 'pinterest';
-  String _uiLang = 'ID';
+  String _aipackScope = 'full';
   String _aipackPassword = '';
+  bool _revealAipackPwd = false;
+  bool _aipackSmartImport = true;
+
+  bool _isGenerating = false;
 
   @override
   void initState() {
     super.initState();
+    _selectedPersona = _personas.first;
+    _l10n.load(_uiLang);
     _loadDefaultCharacters();
   }
 
@@ -181,44 +302,98 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
         loaded.sort((a, b) => a.name.compareTo(b.name));
         setState(() {
           _characters.addAll(loaded);
-          _selectCharacter(loaded.first);
         });
       }
     } catch (_) {}
   }
 
-  void _selectCharacter(CharacterItem char) {
+  String _activeUserName(String targetId) {
+    final pid = _activePersonaPerTarget[targetId];
+    if (pid != null) {
+      final found = _personas.where((p) => p.id == pid).firstOrNull;
+      if (found != null) return found.name;
+    }
+    return _personas.firstOrNull?.name ?? 'User';
+  }
+
+  void _openCharacter(CharacterItem char, {bool forceNewSession = false}) {
     _selectedChar = char;
-    _chatHistories.putIfAbsent(char.id, () {
+    _selectedGroup = null;
+    final existing = _sessions.where((s) => !s.isGroup && s.targetId == char.id).toList();
+    if (existing.isEmpty || forceNewSession) {
+      final userName = _activeUserName(char.id);
+      final msgs = <ChatMessageItem>[];
       if (char.firstMessage.isNotBlank) {
-        return [
+        msgs.add(
           ChatMessageItem(
-            id: 'greeting_${char.id}',
+            id: 'g_${DateTime.now().millisecondsSinceEpoch}',
             isUser: false,
-            alternates: [char.firstMessage.replaceAll(RegExp(r'\{\{user\}\}', caseSensitive: false), 'User')],
+            alternates: [char.firstMessage.replaceAll(RegExp(r'\{\{user\}\}', caseSensitive: false), userName)],
           ),
-        ];
+        );
       }
-      return [];
-    });
+      final newSess = ChatSessionItem(
+        id: 'sess_${DateTime.now().millisecondsSinceEpoch}',
+        targetId: char.id,
+        isGroup: false,
+        title: 'Chat #${existing.length + 1}',
+        messages: msgs,
+      );
+      _sessions.insert(0, newSess);
+      _activeSession = newSess;
+    } else {
+      _activeSession = existing.first;
+    }
+    setState(() => _showSettings = false);
+  }
+
+  void _openGroup(GroupItem group, {bool forceNewSession = false}) {
+    _selectedGroup = group;
+    _selectedChar = null;
+    final existing = _sessions.where((s) => s.isGroup && s.targetId == group.id).toList();
+    if (existing.isEmpty || forceNewSession) {
+      final newSess = ChatSessionItem(
+        id: 'gsess_${DateTime.now().millisecondsSinceEpoch}',
+        targetId: group.id,
+        isGroup: true,
+        title: '${group.name} #${existing.length + 1}',
+        messages: [],
+      );
+      _sessions.insert(0, newSess);
+      _activeSession = newSess;
+    } else {
+      _activeSession = existing.first;
+    }
+    setState(() => _showSettings = false);
   }
 
   Future<void> _sendMessage() async {
     final text = _inputCtrl.text.trim();
-    final char = _selectedChar;
-    if (text.isEmpty || char == null || _isGenerating) return;
+    final sess = _activeSession;
+    if (text.isEmpty || sess == null || _isGenerating) return;
     _inputCtrl.clear();
 
-    final msgs = _chatHistories[char.id]!;
+    if (sess.messages.where((m) => m.isUser).isEmpty) {
+      sess.title = text.length > 28 ? '${text.substring(0, 28)}…' : text;
+    }
+
     setState(() {
-      msgs.add(ChatMessageItem(id: 'u_${DateTime.now().millisecondsSinceEpoch}', isUser: true, alternates: [text]));
+      sess.messages.add(ChatMessageItem(
+        id: 'u_${DateTime.now().millisecondsSinceEpoch}',
+        isUser: true,
+        alternates: [text],
+      ));
       _isGenerating = true;
     });
     _scrollToBottom();
 
+    await _generateReply(sess, text);
+  }
+
+  Future<void> _generateReply(ChatSessionItem sess, String lastUserText, {ChatMessageItem? regenerateMsg}) async {
     if (_baseUrl.isEmpty) {
       setState(() {
-        msgs.add(
+        sess.messages.add(
           ChatMessageItem(
             id: 'a_${DateTime.now().millisecondsSinceEpoch}',
             isUser: false,
@@ -231,28 +406,62 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
       return;
     }
 
+    CharacterItem? responder = _selectedChar;
+    if (sess.isGroup && _selectedGroup != null) {
+      final members = _characters.where((c) => _selectedGroup!.memberIds.contains(c.id)).toList();
+      responder = members.where((c) => lastUserText.toLowerCase().contains('@${c.name.toLowerCase()}')).firstOrNull ??
+          (members.isNotEmpty ? members[Random().nextInt(members.length)] : null);
+    }
+    if (responder == null) {
+      setState(() => _isGenerating = false);
+      return;
+    }
+
     final reqId = 'req_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(9999)}';
-    final aiMsg = ChatMessageItem(
-      id: 'a_${DateTime.now().millisecondsSinceEpoch}',
-      isUser: false,
-      alternates: [''],
-      status: 'STREAMING',
-      requestId: reqId,
-    );
-    setState(() => msgs.add(aiMsg));
+    final aiMsg = regenerateMsg ??
+        ChatMessageItem(
+          id: 'a_${DateTime.now().millisecondsSinceEpoch}',
+          isUser: false,
+          alternates: [''],
+          status: 'STREAMING',
+          requestId: reqId,
+          speakerName: sess.isGroup ? responder.name : null,
+        );
+
+    setState(() {
+      if (regenerateMsg != null) {
+        regenerateMsg.alternates.add('');
+        regenerateMsg.activeIdx = regenerateMsg.alternates.length - 1;
+        regenerateMsg.status = 'STREAMING';
+        regenerateMsg.requestId = reqId;
+      } else {
+        sess.messages.add(aiMsg);
+      }
+      _isGenerating = true;
+    });
 
     try {
+      final userName = _activeUserName(sess.targetId);
+      final memText = _memories[sess.targetId] ?? '';
+      final sysPrompt = '${responder.systemPrompt}\n${responder.personality}'
+              '${memText.isNotBlank ? '\n[Memory]\n$memText' : ''}'
+          .replaceAll(RegExp(r'\{\{user\}\}', caseSensitive: false), userName);
+
       final client = http.Client();
       final req = http.Request('POST', Uri.parse('${_baseUrl.replaceAll(RegExp(r'/+$'), '')}/v1/chat/completions'));
       req.headers['Authorization'] = 'Bearer $_apiKey';
       req.headers['Content-Type'] = 'application/json';
       req.headers['x-request-id'] = reqId;
       req.body = jsonEncode({
-        'model': 'character1',
-        'stream': true,
+        'model': _modelAlias,
+        'stream': _sseStreamingEnabled,
+        'temperature': _temperature,
+        'top_p': _topP,
+        'dry_multiplier': _dryMultiplier,
+        'max_tokens': _maxTokens,
         'messages': [
-          {'role': 'system', 'content': '${char.systemPrompt}\n${char.personality}'},
-          ...msgs.where((m) => m != aiMsg).map((m) => {'role': m.isUser ? 'user' : 'assistant', 'content': m.activeText}),
+          {'role': 'system', 'content': sysPrompt},
+          ...sess.messages.where((m) => m != aiMsg).map((m) => {'role': m.isUser ? 'user' : 'assistant', 'content': m.activeText}),
         ],
       });
 
@@ -271,7 +480,7 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
             final token = data['choices']?[0]?['delta']?['content'] ?? '';
             if (token is String && token.isNotEmpty) {
               buffer.write(token);
-              setState(() => aiMsg.alternates[0] = buffer.toString());
+              setState(() => aiMsg.alternates[aiMsg.activeIdx] = buffer.toString());
               _scrollToBottom();
             }
           } catch (_) {}
@@ -291,7 +500,7 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
       if (_scrollCtrl.hasClients) {
         _scrollCtrl.animateTo(
           _scrollCtrl.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 200),
+          duration: const Duration(milliseconds: 180),
           curve: Curves.easeOut,
         );
       }
@@ -300,13 +509,21 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_showSettings) {
+      return _buildFullSettingsPage();
+    }
+
     final sidebarBg = widget.isDark ? const Color(0xFF13161B) : const Color(0xFFF1EFEA);
-    final borderCol = Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.08);
+    final borderCol = Theme.of(context).dividerColor;
+    final activeTargetId = _selectedChar?.id ?? _selectedGroup?.id;
+    final targetSessions = activeTargetId == null
+        ? <ChatSessionItem>[]
+        : _sessions.where((s) => s.targetId == activeTargetId).toList();
 
     return Scaffold(
       body: Row(
         children: [
-          // ═══ SIDEBAR (Matches public/index.html) ═══
+          // ═══ SIDEBAR (Matches public/index.html 1:1) ═══
           Container(
             width: 280,
             decoration: BoxDecoration(
@@ -314,8 +531,9 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
               border: Border(right: BorderSide(color: borderCol)),
             ),
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Sidebar Header
+                // Header
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 14, 10, 10),
                   child: Row(
@@ -327,20 +545,20 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
                       IconButton(
                         tooltip: 'Settings',
                         icon: const Icon(Icons.settings_outlined, size: 19),
-                        onPressed: () => setState(() => _showSettings = !_showSettings),
+                        onPressed: () => setState(() => _showSettings = true),
                       ),
                     ],
                   ),
                 ),
 
-                // Sidebar Tabs (Characters | Group Chats)
+                // Tabs
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   child: Row(
                     children: [
                       Expanded(
                         child: _SidebarTabButton(
-                          label: 'Characters',
+                          label: _l10n.t('sidebar.tab_characters', 'Characters'),
                           active: _sidebarTab == 0,
                           accent: widget.accentColor,
                           onTap: () => setState(() => _sidebarTab = 0),
@@ -349,7 +567,7 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
                       const SizedBox(width: 6),
                       Expanded(
                         child: _SidebarTabButton(
-                          label: 'Group Chats',
+                          label: _l10n.t('sidebar.tab_groups', 'Group Chats'),
                           active: _sidebarTab == 1,
                           accent: widget.accentColor,
                           onTap: () => setState(() => _sidebarTab = 1),
@@ -360,7 +578,25 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
                 ),
                 const SizedBox(height: 10),
 
-                // Search bar
+                // + New Character / + New Group button
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () => _sidebarTab == 0 ? _showCharacterDialog() : _showGroupDialog(),
+                      icon: const Icon(Icons.add, size: 16),
+                      label: Text(_sidebarTab == 0 ? 'New Character' : 'New Group', style: const TextStyle(fontSize: 13)),
+                      style: OutlinedButton.styleFrom(
+                        side: BorderSide(color: borderCol),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+
+                // Search
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   child: TextField(
@@ -370,233 +606,495 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
                       isDense: true,
                       prefixIcon: const Icon(Icons.search, size: 16),
                       hintText: _sidebarTab == 0 ? 'Search characters…' : 'Search groups…',
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                       contentPadding: const EdgeInsets.symmetric(vertical: 8),
                     ),
                   ),
                 ),
                 const SizedBox(height: 8),
 
-                // Character List
+                // Character / Group List
                 Expanded(
+                  flex: 3,
                   child: _sidebarTab == 0
                       ? ListView(
                           padding: const EdgeInsets.symmetric(horizontal: 8),
                           children: _characters
                               .where((c) => c.name.toLowerCase().contains(_searchQuery.toLowerCase()))
                               .map((c) {
-                            final selected = _selectedChar?.id == c.id && !_showSettings;
+                            final selected = _selectedChar?.id == c.id;
                             return ListTile(
                               dense: true,
                               selected: selected,
                               selectedTileColor: widget.accentColor.withValues(alpha: 0.14),
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                               leading: CircleAvatar(
-                                radius: 18,
+                                radius: 17,
                                 backgroundImage: c.avatarBytes != null ? MemoryImage(c.avatarBytes!) : null,
                                 child: c.avatarBytes == null ? Text(c.name.substring(0, 1).toUpperCase()) : null,
                               ),
-                              title: Text(c.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
-                              subtitle: Text(c.personality, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5)),
-                              onTap: () => setState(() {
-                                _showSettings = false;
-                                _selectCharacter(c);
-                              }),
+                              title: Text(c.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                              subtitle: Text(c.personality, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)),
+                              onTap: () => _openCharacter(c),
                             );
                           }).toList(),
                         )
-                      : const Center(
-                          child: Padding(
-                            padding: EdgeInsets.all(16),
-                            child: Text('Buat grup baru untuk obrolan multi-karakter.', textAlign: TextAlign.center, style: TextStyle(fontSize: 12.5)),
-                          ),
+                      : ListView(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          children: _groups
+                              .where((g) => g.name.toLowerCase().contains(_searchQuery.toLowerCase()))
+                              .map((g) {
+                            final selected = _selectedGroup?.id == g.id;
+                            return ListTile(
+                              dense: true,
+                              selected: selected,
+                              selectedTileColor: widget.accentColor.withValues(alpha: 0.14),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                              leading: const CircleAvatar(radius: 17, child: Icon(Icons.group, size: 17)),
+                              title: Text(g.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                              subtitle: Text(g.scenario, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)),
+                              onTap: () => _openGroup(g),
+                            );
+                          }).toList(),
                         ),
                 ),
+
+                // Chat History section in Sidebar
+                if (targetSessions.isNotEmpty) ...[
+                  Divider(height: 1, color: borderCol),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
+                    child: Text(
+                      'CHAT HISTORY',
+                      style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, letterSpacing: 0.8, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.5)),
+                    ),
+                  ),
+                  Expanded(
+                    flex: 2,
+                    child: ListView(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      children: targetSessions.map((s) {
+                        final isCurrent = _activeSession?.id == s.id;
+                        return ListTile(
+                          dense: true,
+                          selected: isCurrent,
+                          selectedTileColor: widget.accentColor.withValues(alpha: 0.12),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          leading: const Icon(Icons.chat_bubble_outline, size: 15),
+                          title: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
+                          trailing: IconButton(
+                            icon: const Icon(Icons.delete_outline, size: 15),
+                            onPressed: () => setState(() {
+                              _sessions.remove(s);
+                              if (_activeSession == s) _activeSession = null;
+                            }),
+                          ),
+                          onTap: () => setState(() => _activeSession = s),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
 
-          // ═══ MAIN AREA (Chat or Settings) ═══
+          // ═══ MAIN AREA (Welcome Screen or Active Chat) ═══
           Expanded(
-            child: _showSettings ? _buildSettingsView() : _buildChatView(),
+            child: _activeSession == null ? _buildWelcomeScreen() : _buildChatView(),
           ),
         ],
       ),
     );
   }
 
+  Widget _buildWelcomeScreen() {
+    final textPrimary = Theme.of(context).colorScheme.onSurface;
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('✦', style: TextStyle(fontSize: 40, color: widget.accentColor)),
+              const SizedBox(height: 12),
+              const Text('AI Character Chat', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 8),
+              Text(
+                'Pilih karakter di sidebar kiri untuk memulai obrolan, buat karakter baru, atau atur koneksi Kaggle di Settings.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 14, height: 1.5, color: textPrimary.withValues(alpha: 0.72)),
+              ),
+              const SizedBox(height: 24),
+              Wrap(
+                spacing: 12,
+                runSpacing: 12,
+                alignment: WrapAlignment.center,
+                children: [
+                  FilledButton.icon(
+                    onPressed: () => _showCharacterDialog(),
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('New Character'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => setState(() => _showSettings = true),
+                    icon: const Icon(Icons.settings_outlined, size: 18),
+                    label: const Text('Open Settings'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildChatView() {
-    final char = _selectedChar;
-    if (char == null) {
-      return const Center(child: Text('Memuat karakter...'));
-    }
-    final msgs = _chatHistories[char.id] ?? [];
+    final sess = _activeSession!;
+    final title = _selectedChar?.name ?? _selectedGroup?.name ?? 'Chat';
+    final borderCol = Theme.of(context).dividerColor;
 
     return Column(
       children: [
-        // Top Header
+        // Top Header (matches web: Avatar + Name + Edit + Memory + Sampler + New Chat)
         Container(
-          height: 56,
+          height: 58,
           padding: const EdgeInsets.symmetric(horizontal: 18),
           decoration: BoxDecoration(
-            border: Border(bottom: BorderSide(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.08))),
+            border: Border(bottom: BorderSide(color: borderCol)),
           ),
           child: Row(
             children: [
-              CircleAvatar(
-                radius: 16,
-                backgroundImage: char.avatarBytes != null ? MemoryImage(char.avatarBytes!) : null,
-                child: char.avatarBytes == null ? Text(char.name.substring(0, 1).toUpperCase()) : null,
-              ),
-              const SizedBox(width: 10),
-              Text(char.name, style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600)),
-              const Spacer(),
-              if (_baseUrl.isEmpty)
-                TextButton.icon(
-                  onPressed: () => setState(() => _showSettings = true),
-                  icon: const Icon(Icons.link_off, size: 16),
-                  label: const Text('Hubungkan Kaggle', style: TextStyle(fontSize: 12.5)),
+              if (_selectedChar != null)
+                CircleAvatar(
+                  radius: 17,
+                  backgroundImage: _selectedChar!.avatarBytes != null ? MemoryImage(_selectedChar!.avatarBytes!) : null,
+                  child: _selectedChar!.avatarBytes == null ? Text(title.substring(0, 1).toUpperCase()) : null,
                 )
               else
-                Chip(
-                  label: const Text('● Connected', style: TextStyle(fontSize: 11.5)),
-                  backgroundColor: widget.accentColor.withValues(alpha: 0.16),
+                const CircleAvatar(radius: 17, child: Icon(Icons.group, size: 17)),
+              const SizedBox(width: 10),
+              Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                  Text(
+                    _isGenerating ? 'Generating…' : (_baseUrl.isEmpty ? 'Offline (Belum terhubung Kaggle)' : '● Connected'),
+                    style: TextStyle(fontSize: 11, color: widget.accentColor),
+                  ),
+                ],
+              ),
+              const Spacer(),
+              if (_selectedChar != null)
+                IconButton(
+                  tooltip: 'Edit Character',
+                  icon: const Icon(Icons.edit_outlined, size: 19),
+                  onPressed: () => _showCharacterDialog(existing: _selectedChar),
                 ),
+              IconButton(
+                tooltip: 'Memory & Persona',
+                icon: const Icon(Icons.psychology_outlined, size: 20),
+                onPressed: () => _showMemoryModal(sess),
+              ),
+              IconButton(
+                tooltip: 'Sampler (DRY)',
+                icon: const Icon(Icons.tune, size: 19),
+                onPressed: _showSamplerModal,
+              ),
+              const SizedBox(width: 4),
+              FilledButton.tonalIcon(
+                onPressed: () {
+                  if (_selectedChar != null) _openCharacter(_selectedChar!, forceNewSession: true);
+                  if (_selectedGroup != null) _openGroup(_selectedGroup!, forceNewSession: true);
+                },
+                icon: const Icon(Icons.add_comment_outlined, size: 16),
+                label: const Text('New Chat', style: TextStyle(fontSize: 12.5)),
+              ),
             ],
           ),
         ),
 
-        // Messages List (Editorial Bubble Style 1:1)
+        // Messages List
         Expanded(
           child: ListView.builder(
             controller: _scrollCtrl,
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-            itemCount: msgs.length,
-            itemBuilder: (context, idx) => _EditorialBubble(
-              msg: msgs[idx],
-              accent: widget.accentColor,
-            ),
+            padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 16),
+            itemCount: sess.messages.length,
+            itemBuilder: (context, idx) {
+              final msg = sess.messages[idx];
+              return _EditorialBubble(
+                msg: msg,
+                fontSize: _chatFontSize,
+                accent: widget.accentColor,
+                onPrevAlt: msg.alternates.length > 1 && msg.activeIdx > 0
+                    ? () => setState(() => msg.activeIdx--)
+                    : null,
+                onNextAlt: msg.alternates.length > 1 && msg.activeIdx < msg.alternates.length - 1
+                    ? () => setState(() => msg.activeIdx++)
+                    : null,
+                onRegenerate: !msg.isUser && !_isGenerating
+                    ? () => _generateReply(sess, '', regenerateMsg: msg)
+                    : null,
+                onEdit: () => _showEditMessageDialog(msg),
+                onDelete: () => setState(() => sess.messages.remove(msg)),
+              );
+            },
           ),
         ),
 
-        // Input Bar
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _inputCtrl,
-                  onSubmitted: (_) => _sendMessage(),
-                  decoration: InputDecoration(
-                    hintText: 'Tulis pesan untuk ${char.name}…',
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        // Calm Input Bar (matches web)
+        Container(
+          padding: const EdgeInsets.fromLTRB(24, 10, 24, 18),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.surface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: borderCol),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _inputCtrl,
+                    minLines: 1,
+                    maxLines: 5,
+                    onSubmitted: (_) => _sendMessage(),
+                    style: TextStyle(fontSize: 14.5, color: Theme.of(context).colorScheme.onSurface),
+                    decoration: InputDecoration(
+                      hintText: 'Tulis pesan untuk $title…',
+                      filled: false,
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              FilledButton.icon(
-                onPressed: _isGenerating ? null : _sendMessage,
-                icon: const Icon(Icons.send, size: 17),
-                label: const Text('Send'),
-              ),
-            ],
+                const SizedBox(width: 8),
+                IconButton.filled(
+                  onPressed: _isGenerating ? null : _sendMessage,
+                  icon: const Icon(Icons.arrow_upward, size: 18),
+                  tooltip: 'Send',
+                ),
+              ],
+            ),
           ),
         ),
       ],
     );
   }
 
-  Widget _buildSettingsView() {
-    final tabs = ['Configuration', 'Sync (QR)', 'Appearance', 'Accessibility', '.AIPack', 'Notifications'];
-    return Column(
-      children: [
-        Container(
-          height: 56,
-          padding: const EdgeInsets.symmetric(horizontal: 18),
-          decoration: BoxDecoration(
-            border: Border(bottom: BorderSide(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.08))),
-          ),
-          child: Row(
+  // ═══ FULL SETTINGS PAGE (Matches scripts/settings.html 1:1) ═══
+  Widget _buildFullSettingsPage() {
+    final borderCol = Theme.of(context).dividerColor;
+    final tabs = [
+      (Icons.dns_outlined, 'Configuration'),
+      (Icons.qr_code_2, 'Sync (QR)'),
+      (Icons.person_outline, 'Persona'),
+      (Icons.palette_outlined, 'Appearance'),
+      (Icons.accessibility_new, 'Accessibility'),
+      (Icons.notifications_outlined, 'Notifications'),
+      (Icons.inventory_2_outlined, '.AIPack Backup'),
+    ];
+
+    return Scaffold(
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1020),
+          child: Column(
             children: [
-              IconButton(
-                icon: const Icon(Icons.arrow_back),
-                onPressed: () => setState(() => _showSettings = false),
-              ),
-              const SizedBox(width: 8),
-              const Text('Settings', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-            ],
-          ),
-        ),
-        Expanded(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(
-                width: 190,
-                child: ListView.builder(
-                  padding: const EdgeInsets.all(12),
-                  itemCount: tabs.length,
-                  itemBuilder: (context, i) => ListTile(
-                    dense: true,
-                    selected: _settingsTab == i,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                    title: Text(tabs[i], style: const TextStyle(fontSize: 13.5)),
-                    onTap: () => setState(() => _settingsTab = i),
-                  ),
+              // Topbar matching settings.html
+              Container(
+                height: 60,
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                decoration: BoxDecoration(border: Border(bottom: BorderSide(color: borderCol))),
+                child: Row(
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.arrow_back),
+                      onPressed: () => setState(() => _showSettings = false),
+                    ),
+                    const SizedBox(width: 8),
+                    const Text('Settings', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+                  ],
                 ),
               ),
-              const VerticalDivider(width: 1),
               Expanded(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(24),
-                  child: _buildSettingsTabContent(),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Left Nav
+                    SizedBox(
+                      width: 220,
+                      child: ListView.builder(
+                        padding: const EdgeInsets.all(14),
+                        itemCount: tabs.length,
+                        itemBuilder: (context, i) {
+                          final active = _settingsTab == i;
+                          return ListTile(
+                            dense: true,
+                            selected: active,
+                            selectedTileColor: widget.accentColor.withValues(alpha: 0.14),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                            leading: Icon(tabs[i].$1, size: 18),
+                            title: Text(tabs[i].$2, style: TextStyle(fontSize: 13.5, fontWeight: active ? FontWeight.w600 : FontWeight.w400)),
+                            onTap: () => setState(() => _settingsTab = i),
+                          );
+                        },
+                      ),
+                    ),
+                    VerticalDivider(width: 1, color: borderCol),
+                    // Right Panel
+                    Expanded(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.all(28),
+                        child: _buildSettingsTabContent(),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
           ),
         ),
-      ],
+      ),
     );
   }
 
   Widget _buildSettingsTabContent() {
     switch (_settingsTab) {
-      case 0:
+      case 0: // Configuration (matching scripts/settings.html)
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Kaggle Remote & Tunnel', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+            _badge('1. DIRECT LLM CONNECTION'),
+            const Text('Backend Connection (Manual / Tunnel)', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
             const SizedBox(height: 12),
             TextFormField(
               initialValue: _baseUrl,
-              onChanged: (v) => _baseUrl = v,
-              decoration: const InputDecoration(labelText: 'Backend Base URL (trycloudflare.com)', border: OutlineInputBorder()),
+              onChanged: (v) => _baseUrl = v.trim(),
+              decoration: const InputDecoration(labelText: 'Backend Base URL (https://xxxx.trycloudflare.com)'),
             ),
             const SizedBox(height: 12),
             TextFormField(
               initialValue: _apiKey,
-              obscureText: true,
-              onChanged: (v) => _apiKey = v,
-              decoration: const InputDecoration(labelText: 'Gateway API Key', border: OutlineInputBorder()),
+              obscureText: !_revealApiKey,
+              onChanged: (v) => _apiKey = v.trim(),
+              decoration: InputDecoration(
+                labelText: 'API Key',
+                suffixIcon: TextButton(
+                  onPressed: () => setState(() => _revealApiKey = !_revealApiKey),
+                  child: Text(_revealApiKey ? 'Hide' : 'Reveal'),
+                ),
+              ),
             ),
             const SizedBox(height: 12),
             TextFormField(
-              initialValue: _kaggleUser,
-              onChanged: (v) => _kaggleUser = v,
-              decoration: const InputDecoration(labelText: 'Kaggle Username', border: OutlineInputBorder()),
+              initialValue: _modelAlias,
+              onChanged: (v) => _modelAlias = v.trim(),
+              decoration: const InputDecoration(labelText: 'Model Alias'),
+            ),
+            const Divider(height: 36),
+            _badge('2. KAGGLE REMOTE RUNNER (NO BROWSER)'),
+            const Text('Kaggle Token & Auto-Tunnel', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: TextFormField(
+                    initialValue: _kaggleUser,
+                    onChanged: (v) => _kaggleUser = v.trim(),
+                    decoration: const InputDecoration(labelText: 'Kaggle Username'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: TextFormField(
+                    initialValue: _kaggleKey,
+                    obscureText: !_revealKaggleKey,
+                    onChanged: (v) => _kaggleKey = v.trim(),
+                    decoration: InputDecoration(
+                      labelText: 'Kaggle API Token / Key',
+                      suffixIcon: TextButton(
+                        onPressed: () => setState(() => _revealKaggleKey = !_revealKaggleKey),
+                        child: Text(_revealKaggleKey ? 'Hide' : 'Reveal'),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 12),
-            TextFormField(
-              initialValue: _kaggleKey,
-              obscureText: true,
-              onChanged: (v) => _kaggleKey = v,
-              decoration: const InputDecoration(labelText: 'Kaggle API Key', border: OutlineInputBorder()),
+            Row(
+              children: [
+                Expanded(
+                  child: TextFormField(
+                    initialValue: _kaggleKernelSlug,
+                    onChanged: (v) => _kaggleKernelSlug = v.trim(),
+                    decoration: const InputDecoration(labelText: 'Kernel Slug'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: TextFormField(
+                    initialValue: _kaggleDatasetSlug,
+                    onChanged: (v) => _kaggleDatasetSlug = v.trim(),
+                    decoration: const InputDecoration(labelText: 'Tunnel Dataset Slug'),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            SwitchListTile(
+              title: const Text('Heartbeat Otomatis (60 detik)'),
+              subtitle: const Text('Menjaga watchdog 30 menit Kaggle agar GPU tidak mati saat app aktif.'),
+              value: _heartbeatEnabled,
+              onChanged: (v) => setState(() => _heartbeatEnabled = v),
+            ),
+            const Divider(height: 36),
+            _badge('3. STREAMING & NETWORK RESILIENCE'),
+            SwitchListTile(
+              title: const Text('SSE Token Streaming'),
+              value: _sseStreamingEnabled,
+              onChanged: (v) => setState(() => _sseStreamingEnabled = v),
+            ),
+            SwitchListTile(
+              title: const Text('Recall Chat dari Kaggle Gateway (Unique Request ID)'),
+              subtitle: const Text('Memulihkan hasil utuh jika koneksi terputus di tengah generasi.'),
+              value: _recallEnabled,
+              onChanged: (v) => setState(() => _recallEnabled = v),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                OutlinedButton(
+                  onPressed: () async {
+                    if (_baseUrl.isEmpty) {
+                      setState(() => _connectionTestMsg = 'Isi Backend Base URL terlebih dahulu.');
+                      return;
+                    }
+                    try {
+                      final r = await http.get(Uri.parse('$_baseUrl/health'));
+                      setState(() => _connectionTestMsg = 'Status HTTP ${r.statusCode}');
+                    } catch (e) {
+                      setState(() => _connectionTestMsg = 'Gagal: $e');
+                    }
+                  },
+                  child: const Text('Test Connection'),
+                ),
+                const SizedBox(width: 10),
+                if (_connectionTestMsg.isNotEmpty) Text(_connectionTestMsg, style: TextStyle(color: widget.accentColor)),
+              ],
             ),
           ],
         );
-      case 1:
+
+      case 1: // Sync (QR)
         final qrData = jsonEncode({
           'url': 'http://192.168.1.15:48321/sync',
           'token': 'ephem_desktop_${DateTime.now().millisecondsSinceEpoch}',
@@ -605,50 +1103,131 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Sync via Network & QR', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-            const SizedBox(height: 8),
-            const Text('Scan QR Code ini dari aplikasi Android untuk sinkronisasi lokal.'),
-            const SizedBox(height: 16),
+            _badge('LOCAL-FIRST NETWORK SYNC'),
+            const Text('Sync PC ↔ Android (QR & Streaming)', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 12),
             Container(
-              color: Colors.white,
               padding: const EdgeInsets.all(16),
-              child: QrImageView(data: qrData, size: 240),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Theme.of(context).dividerColor),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    color: Colors.white,
+                    padding: const EdgeInsets.all(10),
+                    child: QrImageView(data: qrData, size: 220),
+                  ),
+                  const SizedBox(width: 20),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Mode Penerima (Receive)', style: TextStyle(fontWeight: FontWeight.w600)),
+                        const SizedBox(height: 6),
+                        const Text('Scan QR ini dari aplikasi Android. Token kedaluwarsa dalam 5 menit.'),
+                        CheckboxListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Ekspos via Cloudflare Tunnel (beda Wi-Fi)', style: TextStyle(fontSize: 13)),
+                          value: _syncExposeTunnel,
+                          onChanged: (v) => setState(() => _syncExposeTunnel = v ?? false),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 32),
+            const Text('Mode Pengirim (Pilih Data)', style: TextStyle(fontWeight: FontWeight.w600)),
+            ..._syncCategories.keys.map((k) => CheckboxListTile(
+                  dense: true,
+                  title: Text(k),
+                  value: _syncCategories[k],
+                  onChanged: (v) => setState(() => _syncCategories[k] = v ?? true),
+                )),
+            SwitchListTile(
+              title: const Text('Cek Duplikat & Diff Otomatis (SHA-256)'),
+              value: _syncCheckDiff,
+              onChanged: (v) => setState(() => _syncCheckDiff = v),
             ),
           ],
         );
-      case 2:
+
+      case 2: // Persona
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Appearance & 12 Languages', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+            const Text('User Personas ({{user}})', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
             const SizedBox(height: 12),
+            ..._personas.map((p) => ListTile(
+                  title: Text(p.name),
+                  subtitle: Text('${p.gender} • ${p.age} thn'),
+                  trailing: Radio<String>(
+                    value: p.id,
+                    groupValue: _selectedPersona?.id,
+                    onChanged: (_) => setState(() => _selectedPersona = p),
+                  ),
+                )),
+          ],
+        );
+
+      case 3: // Appearance (matching settings.html palettes + 12 languages)
+        final palettes = [
+          ('Obsidian & Verdigris', true, const Color(0xFF5E9E8B), const Color(0xFF0E1013)),
+          ('Slate & Nord Blue', true, const Color(0xFF6488A8), const Color(0xFF0F1318)),
+          ('Warm Peat & Amber', true, const Color(0xFFC88A4B), const Color(0xFF141210)),
+          ('Deep Forest & Moss', true, const Color(0xFF689D6A), const Color(0xFF101412)),
+          ('Crimson Ink & Rose', true, const Color(0xFFB86B77), const Color(0xFF141012)),
+          ('Alabaster & Deep Pine', false, const Color(0xFF2F6F5E), const Color(0xFFF6F7F8)),
+        ];
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Appearance & Theme', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 12),
+            const Text('Curated Palettes:', style: TextStyle(fontWeight: FontWeight.w500)),
+            const SizedBox(height: 8),
             Wrap(
               spacing: 8,
-              children: [
-                ChoiceChip(
-                  label: const Text('Obsidian Dark'),
-                  selected: widget.isDark,
-                  onSelected: (_) => widget.onThemeChanged(true, const Color(0xFF5E9E8B)),
-                ),
-                ChoiceChip(
-                  label: const Text('Alabaster Light'),
-                  selected: !widget.isDark,
-                  onSelected: (_) => widget.onThemeChanged(false, const Color(0xFF2F6F5E)),
-                ),
-              ],
+              runSpacing: 8,
+              children: palettes.map((p) {
+                return ActionChip(
+                  avatar: CircleAvatar(backgroundColor: p.$3),
+                  label: Text(p.$1),
+                  onPressed: () {
+                    setState(() => _themeMode = p.$2 ? 'dark' : 'light');
+                    widget.onThemeChanged(p.$2, p.$3, p.$4);
+                  },
+                );
+              }).toList(),
             ),
             const SizedBox(height: 16),
+            Text('Font Size: ${_chatFontSize.toInt()}px'),
+            Slider(
+              value: _chatFontSize,
+              min: 13,
+              max: 20,
+              onChanged: (v) => setState(() => _chatFontSize = v),
+            ),
+            const SizedBox(height: 12),
             DropdownButtonFormField<String>(
               initialValue: _uiLang,
-              decoration: const InputDecoration(labelText: 'UI Language (12 Languages)', border: OutlineInputBorder()),
+              decoration: const InputDecoration(labelText: 'UI Language (12 Languages)'),
               items: ['ID', 'EN', 'JP', 'KO', 'ZH', 'AR', 'DE', 'ES', 'FR', 'HI', 'PT', 'RU']
                   .map((l) => DropdownMenuItem(value: l, child: Text(l)))
                   .toList(),
-              onChanged: (v) => setState(() => _uiLang = v ?? 'ID'),
+              onChanged: (v) async {
+                final code = v ?? 'ID';
+                await _l10n.load(code);
+                setState(() => _uiLang = code);
+              },
             ),
           ],
         );
-      case 3:
+
+      case 4: // Accessibility
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -656,14 +1235,14 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
             const SizedBox(height: 12),
             SwitchListTile(
               title: const Text('Auto-Translate UI (Package)'),
-              subtitle: const Text('Menerjemahkan UI otomatis dari package bahasa yang ada'),
+              subtitle: const Text('Menerjemahkan UI otomatis dari package bahasa yang sudah ada.'),
               value: _autoTranslateUi,
               onChanged: (v) => setState(() => _autoTranslateUi = v),
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
               initialValue: _imageProvider,
-              decoration: const InputDecoration(labelText: 'Avatar Image Provider (Default: Pinterest)', border: OutlineInputBorder()),
+              decoration: const InputDecoration(labelText: 'Image Search Provider (Default: Pinterest)'),
               items: const [
                 DropdownMenuItem(value: 'pinterest', child: Text('Pinterest (Default)')),
                 DropdownMenuItem(value: 'wikimedia', child: Text('Wikimedia Commons')),
@@ -672,40 +1251,294 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
             ),
           ],
         );
-      case 4:
+
+      case 5: // Notifications
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Export / Import .AIPack', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+            _badge('IN-APP RICH INBOX'),
+            const Text('Notifications & Dev Messages', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
             const SizedBox(height: 12),
-            TextFormField(
-              initialValue: _aipackPassword,
-              obscureText: true,
-              onChanged: (v) => _aipackPassword = v,
-              decoration: const InputDecoration(
-                labelText: 'Sandi Enkripsi AES-256 (Opsional — Selalu Aktif)',
-                border: OutlineInputBorder(),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _badge('CHANGELOG • v2.0.0'),
+                    const Text('Desktop Standalone & Portable + Full Settings Parity', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 6),
+                    const Text('Tampilan telah diselaraskan dengan prototype settings.html, termasuk Chat History, Memory, Sampler DRY, dan Welcome Menu.'),
+                  ],
+                ),
               ),
             ),
           ],
         );
-      default:
-        return const Card(
-          child: Padding(
-            padding: EdgeInsets.all(16),
+
+      default: // .AIPack Backup
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _badge('ENCRYPTED ARCHIVE (.AIPACK)'),
+            const Text('Export & Import .AIPack', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: _aipackScope,
+              decoration: const InputDecoration(labelText: 'Cakupan Export'),
+              items: const [
+                DropdownMenuItem(value: 'full', child: Text('Full App Backup (Semua Karakter, Chat, Persona, Memori)')),
+                DropdownMenuItem(value: 'characters', child: Text('Karakter Terpilih Saja')),
+              ],
+              onChanged: (v) => setState(() => _aipackScope = v ?? 'full'),
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              initialValue: _aipackPassword,
+              obscureText: !_revealAipackPwd,
+              onChanged: (v) => _aipackPassword = v,
+              decoration: InputDecoration(
+                labelText: 'Sandi Enkripsi .AIPack (Opsional — Selalu Aktif)',
+                suffixIcon: TextButton(
+                  onPressed: () => setState(() => _revealAipackPwd = !_revealAipackPwd),
+                  child: Text(_revealAipackPwd ? 'Hide' : 'Reveal'),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            SwitchListTile(
+              title: const Text('Mode Import Cerdas'),
+              subtitle: const Text('Otomatis mendeteksi sandi dan melewati item duplikat.'),
+              value: _aipackSmartImport,
+              onChanged: (v) => setState(() => _aipackSmartImport = v),
+            ),
+          ],
+        );
+    }
+  }
+
+  Widget _badge(String text) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: widget.accentColor.withValues(alpha: 0.16),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(text, style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: widget.accentColor)),
+    );
+  }
+
+  // ═══ MODALS (Character, Group, Memory, Sampler, Edit Message) ═══
+  void _showCharacterDialog({CharacterItem? existing}) {
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    final persCtrl = TextEditingController(text: existing?.personality ?? '');
+    final sysCtrl = TextEditingController(text: existing?.systemPrompt ?? '');
+    final firstCtrl = TextEditingController(text: existing?.firstMessage ?? '');
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(existing == null ? 'New Character' : 'Edit Character'),
+        content: SizedBox(
+          width: 440,
+          child: SingleChildScrollView(
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Text('CHANGELOG • v2.0.0', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-                SizedBox(height: 4),
-                Text('Desktop Flutter Standalone & Portable', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-                SizedBox(height: 4),
-                Text('Tampilan diselaraskan dengan versi web sebelumnya, dilengkapi karakter default dan editorial bubble typography.'),
+                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Name')),
+                const SizedBox(height: 10),
+                TextField(controller: persCtrl, maxLines: 3, decoration: const InputDecoration(labelText: 'Personality')),
+                const SizedBox(height: 10),
+                TextField(controller: sysCtrl, maxLines: 3, decoration: const InputDecoration(labelText: 'System Prompt ({{user}})')),
+                const SizedBox(height: 10),
+                TextField(controller: firstCtrl, maxLines: 3, decoration: const InputDecoration(labelText: 'First Message')),
               ],
             ),
           ),
-        );
-    }
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () {
+              if (nameCtrl.text.trim().isEmpty) return;
+              setState(() {
+                if (existing != null) {
+                  existing.name = nameCtrl.text.trim();
+                  existing.personality = persCtrl.text;
+                  existing.systemPrompt = sysCtrl.text;
+                  existing.firstMessage = firstCtrl.text;
+                } else {
+                  final newC = CharacterItem(
+                    id: 'char_${DateTime.now().millisecondsSinceEpoch}',
+                    name: nameCtrl.text.trim(),
+                    personality: persCtrl.text,
+                    systemPrompt: sysCtrl.text,
+                    firstMessage: firstCtrl.text,
+                  );
+                  _characters.insert(0, newC);
+                  _openCharacter(newC);
+                }
+              });
+              Navigator.pop(ctx);
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showGroupDialog() {
+    final nameCtrl = TextEditingController();
+    final scenCtrl = TextEditingController();
+    final selected = <String>{};
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('New Group Chat'),
+          content: SizedBox(
+            width: 440,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Group Name')),
+                  const SizedBox(height: 10),
+                  TextField(controller: scenCtrl, maxLines: 2, decoration: const InputDecoration(labelText: 'Scenario')),
+                  const SizedBox(height: 10),
+                  ..._characters.take(8).map((c) => CheckboxListTile(
+                        dense: true,
+                        title: Text(c.name),
+                        value: selected.contains(c.id),
+                        onChanged: (v) => setLocal(() => v == true ? selected.add(c.id) : selected.remove(c.id)),
+                      )),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () {
+                if (nameCtrl.text.trim().isEmpty || selected.isEmpty) return;
+                final g = GroupItem(
+                  id: 'grp_${DateTime.now().millisecondsSinceEpoch}',
+                  name: nameCtrl.text.trim(),
+                  scenario: scenCtrl.text,
+                  memberIds: selected.toList(),
+                );
+                setState(() => _groups.insert(0, g));
+                _openGroup(g);
+                Navigator.pop(ctx);
+              },
+              child: const Text('Create'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showMemoryModal(ChatSessionItem sess) {
+    final memCtrl = TextEditingController(text: _memories[sess.targetId] ?? '');
+    String draftPersonaId = _activePersonaPerTarget[sess.targetId] ?? _personas.first.id;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('Memory & Active Persona'),
+          content: SizedBox(
+            width: 460,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonFormField<String>(
+                  initialValue: draftPersonaId,
+                  decoration: const InputDecoration(labelText: 'Active Persona ({{user}})'),
+                  items: _personas.map((p) => DropdownMenuItem(value: p.id, child: Text(p.name))).toList(),
+                  onChanged: (v) => setLocal(() => draftPersonaId = v ?? draftPersonaId),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: memCtrl,
+                  maxLines: 5,
+                  decoration: const InputDecoration(labelText: 'Memory Summary & Facts'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () {
+                setState(() {
+                  _memories[sess.targetId] = memCtrl.text;
+                  _activePersonaPerTarget[sess.targetId] = draftPersonaId;
+                });
+                Navigator.pop(ctx);
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showSamplerModal() {
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('Sampler Parameters (llama-server 1:1)'),
+          content: SizedBox(
+            width: 400,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('Temperature: ${_temperature.toStringAsFixed(2)}'),
+                Slider(value: _temperature, min: 0.1, max: 1.5, onChanged: (v) => setLocal(() => _temperature = v)),
+                Text('Top P: ${_topP.toStringAsFixed(2)}'),
+                Slider(value: _topP, min: 0.1, max: 1.0, onChanged: (v) => setLocal(() => _topP = v)),
+                Text('DRY Multiplier: ${_dryMultiplier.toStringAsFixed(2)}'),
+                Slider(value: _dryMultiplier, min: 0.0, max: 2.0, onChanged: (v) => setLocal(() => _dryMultiplier = v)),
+              ],
+            ),
+          ),
+          actions: [
+            FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Done')),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showEditMessageDialog(ChatMessageItem msg) {
+    final ctrl = TextEditingController(text: msg.activeText);
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Edit Message'),
+        content: SizedBox(
+          width: 460,
+          child: TextField(controller: ctrl, maxLines: 6),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () {
+              setState(() => msg.alternates[msg.activeIdx] = ctrl.text);
+              Navigator.pop(ctx);
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
   }
 }
 
@@ -743,49 +1576,83 @@ class _SidebarTabButton extends StatelessWidget {
 
 class _EditorialBubble extends StatelessWidget {
   final ChatMessageItem msg;
+  final double fontSize;
   final Color accent;
+  final VoidCallback? onPrevAlt;
+  final VoidCallback? onNextAlt;
+  final VoidCallback? onRegenerate;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
 
-  const _EditorialBubble({required this.msg, required this.accent});
+  const _EditorialBubble({
+    required this.msg,
+    required this.fontSize,
+    required this.accent,
+    this.onPrevAlt,
+    this.onNextAlt,
+    this.onRegenerate,
+    required this.onEdit,
+    required this.onDelete,
+  });
 
   @override
   Widget build(BuildContext context) {
     final textPrimary = Theme.of(context).colorScheme.onSurface;
-    final bg = msg.isUser ? accent.withValues(alpha: 0.16) : Theme.of(context).colorScheme.surface;
-    final border = msg.isUser ? accent.withValues(alpha: 0.35) : textPrimary.withValues(alpha: 0.08);
+    final bg = msg.isUser ? accent.withValues(alpha: 0.14) : Theme.of(context).colorScheme.surface;
+    final border = msg.isUser ? accent.withValues(alpha: 0.30) : textPrimary.withValues(alpha: 0.08);
 
     return Align(
       alignment: msg.isUser ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 680),
-        margin: const EdgeInsets.symmetric(vertical: 6),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: msg.isUser
-              ? const BorderRadius.only(
-                  topLeft: Radius.circular(12),
-                  topRight: Radius.circular(12),
-                  bottomLeft: Radius.circular(12),
-                  bottomRight: Radius.circular(4),
-                )
-              : const BorderRadius.only(
-                  topLeft: Radius.circular(3),
-                  topRight: Radius.circular(12),
-                  bottomLeft: Radius.circular(3),
-                  bottomRight: Radius.circular(12),
-                ),
-          border: msg.isUser
-              ? Border.all(color: border)
-              : Border(
-                  left: BorderSide(color: accent, width: 2.5),
-                  top: BorderSide(color: border),
-                  right: BorderSide(color: border),
-                  bottom: BorderSide(color: border),
-                ),
-        ),
-        child: RichText(
-          text: _parseEditorialText(msg.activeText, textPrimary, msg.isUser),
-        ),
+      child: Column(
+        crossAxisAlignment: msg.isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        children: [
+          Container(
+            constraints: const BoxConstraints(maxWidth: 720),
+            margin: const EdgeInsets.only(top: 8, bottom: 2),
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: msg.isUser
+                  ? const BorderRadius.only(
+                      topLeft: Radius.circular(12),
+                      topRight: Radius.circular(12),
+                      bottomLeft: Radius.circular(12),
+                      bottomRight: Radius.circular(4),
+                    )
+                  : const BorderRadius.only(
+                      topLeft: Radius.circular(3),
+                      topRight: Radius.circular(12),
+                      bottomLeft: Radius.circular(3),
+                      bottomRight: Radius.circular(12),
+                    ),
+              border: msg.isUser
+                  ? Border.all(color: border)
+                  : Border(
+                      left: BorderSide(color: accent, width: 2.5),
+                      top: BorderSide(color: border),
+                      right: BorderSide(color: border),
+                      bottom: BorderSide(color: border),
+                    ),
+            ),
+            child: SelectableText.rich(
+              _parseEditorialText(msg.activeText, textPrimary, msg.isUser),
+            ),
+          ),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (msg.alternates.length > 1) ...[
+                IconButton(icon: const Icon(Icons.chevron_left, size: 16), onPressed: onPrevAlt),
+                Text('${msg.activeIdx + 1}/${msg.alternates.length}', style: const TextStyle(fontSize: 11)),
+                IconButton(icon: const Icon(Icons.chevron_right, size: 16), onPressed: onNextAlt),
+              ],
+              if (onRegenerate != null)
+                IconButton(tooltip: 'Regenerate', icon: const Icon(Icons.refresh, size: 15), onPressed: onRegenerate),
+              IconButton(tooltip: 'Edit', icon: const Icon(Icons.edit_outlined, size: 15), onPressed: onEdit),
+              IconButton(tooltip: 'Delete', icon: const Icon(Icons.delete_outline, size: 15), onPressed: onDelete),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -793,8 +1660,8 @@ class _EditorialBubble extends StatelessWidget {
   TextSpan _parseEditorialText(String input, Color textPrimary, bool isUser) {
     final baseStyle = TextStyle(
       fontFamily: isUser ? null : 'Georgia',
-      fontSize: 16,
-      height: isUser ? 1.58 : 1.62,
+      fontSize: fontSize,
+      height: isUser ? 1.58 : 1.65,
       color: textPrimary,
     );
     final spans = <InlineSpan>[];
@@ -816,7 +1683,7 @@ class _EditorialBubble extends StatelessWidget {
       } else if (tok.startsWith('*')) {
         spans.add(TextSpan(
           text: tok.substring(1, tok.length - 1),
-          style: TextStyle(fontStyle: FontStyle.italic, color: textPrimary.withValues(alpha: 0.58)),
+          style: TextStyle(fontStyle: FontStyle.italic, color: textPrimary.withValues(alpha: 0.60)),
         ));
       }
       last = m.end;
