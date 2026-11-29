@@ -6,7 +6,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /**
- * Seeds default public characters from assets/default_characters/*.json
+ * Seeds default public characters from assets/default_characters/
  * on first launch so the app is never completely empty.
  * (Strictly excludes any private .gitignore characters.)
  */
