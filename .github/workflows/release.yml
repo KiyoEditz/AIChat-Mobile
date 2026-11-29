@@ -65,6 +65,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release edit "${{ github.event.release.tag_name }}" \
+            -R "${{ github.repository }}" \
             --notes "there is no file updated"
 
   build-android:
@@ -180,7 +181,8 @@ jobs:
           # 2. Single-File Portable EXE using built-in .NET C# compiler (zero external downloads)
           $zipPath = Join-Path $PWD "app.zip"
           Compress-Archive -Path "desktop\build\windows\x64\runner\Release\*" -DestinationPath $zipPath -Force
-          @'
+          $buildTag = "${{ github.run_id }}-${{ github.run_number }}"
+          $csCode = @'
           using System;
           using System.Diagnostics;
           using System.IO;
@@ -188,15 +190,20 @@ jobs:
           using System.Reflection;
 
           class PortableLauncher {
+              const string BuildTag = "__BUILD_TAG__";
               [STAThread]
               static int Main(string[] args) {
                   string baseDir = Path.Combine(
                       Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                      "AIChat-Portable",
-                      "v2.0.0"
+                      "AIChat-Portable"
                   );
+                  string markerPath = Path.Combine(baseDir, "build_id.txt");
                   string exePath = Path.Combine(baseDir, "aichat_desktop.exe");
-                  if (!File.Exists(exePath)) {
+                  bool needsExtract = !File.Exists(exePath) || !File.Exists(markerPath) || File.ReadAllText(markerPath).Trim() != BuildTag;
+                  if (needsExtract) {
+                      if (Directory.Exists(baseDir)) {
+                          try { Directory.Delete(baseDir, true); } catch { }
+                      }
                       Directory.CreateDirectory(baseDir);
                       string tmpZip = Path.Combine(Path.GetTempPath(), "aichat_portable_" + Guid.NewGuid().ToString("N") + ".zip");
                       using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("app.zip"))
@@ -205,13 +212,15 @@ jobs:
                       }
                       ZipFile.ExtractToDirectory(tmpZip, baseDir);
                       File.Delete(tmpZip);
+                      File.WriteAllText(markerPath, BuildTag);
                   }
                   var psi = new ProcessStartInfo(exePath) { WorkingDirectory = baseDir, UseShellExecute = true };
                   Process.Start(psi);
                   return 0;
               }
           }
-          '@ | Set-Content -Encoding UTF8 PortableLauncher.cs
+          '@.Replace("__BUILD_TAG__", $buildTag)
+          $csCode | Set-Content -Encoding UTF8 PortableLauncher.cs
           $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
           & $csc /target:winexe /optimize+ /out:"dist-desktop\AIChat-Portable-x64.exe" /resource:"$zipPath,app.zip" /reference:System.IO.Compression.FileSystem.dll PortableLauncher.cs
 
@@ -243,4 +252,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "${{ github.event.release.tag_name }}" final-assets/* --clobber
+          gh release upload "${{ github.event.release.tag_name }}" final-assets/* \
+            -R "${{ github.repository }}" \
+            --clobber
