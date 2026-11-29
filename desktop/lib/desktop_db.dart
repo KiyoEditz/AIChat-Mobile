@@ -1,0 +1,203 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:path_provider/path_provider.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+class DesktopDb {
+  static Database? _db;
+
+  static Future<Database> instance() async {
+    if (_db != null) return _db!;
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+    final dir = await getApplicationSupportDirectory();
+    if (!await dir.exists()) await dir.create(recursive: true);
+    final dbPath = '${dir.path}${Platform.pathSeparator}aichat_desktop.db';
+    _db = await openDatabase(
+      dbPath,
+      version: 1,
+      onCreate: (db, version) async {
+        await db.execute('''
+          CREATE TABLE characters (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            personality TEXT,
+            systemPrompt TEXT,
+            firstMessage TEXT,
+            avatarBase64 TEXT,
+            updatedAt INTEGER
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE groups (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            scenario TEXT,
+            memberIdsJson TEXT,
+            updatedAt INTEGER
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE sessions (
+            id TEXT PRIMARY KEY,
+            targetId TEXT NOT NULL,
+            isGroup INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            updatedAt INTEGER
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE messages (
+            id TEXT PRIMARY KEY,
+            sessionId TEXT NOT NULL,
+            isUser INTEGER NOT NULL,
+            alternatesJson TEXT NOT NULL,
+            activeIdx INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            requestId TEXT,
+            speakerName TEXT,
+            createdAt INTEGER
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE memories (
+            targetId TEXT PRIMARY KEY,
+            summary TEXT,
+            activePersonaId TEXT
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE settings (
+            key TEXT PRIMARY KEY,
+            value TEXT
+          )
+        ''');
+      },
+    );
+    return _db!;
+  }
+
+  static Future<void> setSetting(String key, String value) async {
+    final db = await instance();
+    await db.insert('settings', {'key': key, 'value': value}, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  static Future<Map<String, String>> getAllSettings() async {
+    final db = await instance();
+    final rows = await db.query('settings');
+    return {for (final r in rows) r['key'] as String: (r['value'] ?? '') as String};
+  }
+
+  static Future<void> upsertCharacter({
+    required String id,
+    required String name,
+    required String personality,
+    required String systemPrompt,
+    required String firstMessage,
+    String? avatarBase64,
+  }) async {
+    final db = await instance();
+    await db.insert(
+      'characters',
+      {
+        'id': id,
+        'name': name,
+        'personality': personality,
+        'systemPrompt': systemPrompt,
+        'firstMessage': firstMessage,
+        'avatarBase64': avatarBase64 ?? '',
+        'updatedAt': DateTime.now().millisecondsSinceEpoch,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  static Future<List<Map<String, Object?>>> getCharacters() async {
+    final db = await instance();
+    return db.query('characters', orderBy: 'name ASC');
+  }
+
+  static Future<void> upsertSession({
+    required String id,
+    required String targetId,
+    required bool isGroup,
+    required String title,
+  }) async {
+    final db = await instance();
+    await db.insert(
+      'sessions',
+      {
+        'id': id,
+        'targetId': targetId,
+        'isGroup': isGroup ? 1 : 0,
+        'title': title,
+        'updatedAt': DateTime.now().millisecondsSinceEpoch,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  static Future<void> deleteSession(String id) async {
+    final db = await instance();
+    await db.delete('messages', where: 'sessionId = ?', whereArgs: [id]);
+    await db.delete('sessions', where: 'id = ?', whereArgs: [id]);
+  }
+
+  static Future<List<Map<String, Object?>>> getSessions() async {
+    final db = await instance();
+    return db.query('sessions', orderBy: 'updatedAt DESC');
+  }
+
+  static Future<void> upsertMessage({
+    required String id,
+    required String sessionId,
+    required bool isUser,
+    required List<String> alternates,
+    required int activeIdx,
+    required String status,
+    String? requestId,
+    String? speakerName,
+    int? createdAt,
+  }) async {
+    final db = await instance();
+    await db.insert(
+      'messages',
+      {
+        'id': id,
+        'sessionId': sessionId,
+        'isUser': isUser ? 1 : 0,
+        'alternatesJson': jsonEncode(alternates),
+        'activeIdx': activeIdx,
+        'status': status,
+        'requestId': requestId ?? '',
+        'speakerName': speakerName ?? '',
+        'createdAt': createdAt ?? DateTime.now().millisecondsSinceEpoch,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  static Future<void> deleteMessage(String id) async {
+    final db = await instance();
+    await db.delete('messages', where: 'id = ?', whereArgs: [id]);
+  }
+
+  static Future<List<Map<String, Object?>>> getMessages(String sessionId) async {
+    final db = await instance();
+    return db.query('messages', where: 'sessionId = ?', whereArgs: [sessionId], orderBy: 'createdAt ASC');
+  }
+
+  static Future<void> saveMemory(String targetId, String summary, String? personaId) async {
+    final db = await instance();
+    await db.insert(
+      'memories',
+      {'targetId': targetId, 'summary': summary, 'activePersonaId': personaId ?? ''},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  static Future<List<Map<String, Object?>>> getMemories() async {
+    final db = await instance();
+    return db.query('memories');
+  }
+}

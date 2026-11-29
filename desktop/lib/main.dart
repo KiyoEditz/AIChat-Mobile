@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show AssetManifest, rootBundle;
 import 'package:http/http.dart' as http;
 import 'package:qr_flutter/qr_flutter.dart';
+import 'desktop_db.dart';
 import 'l10n.dart';
 
 void main() {
@@ -263,11 +264,99 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
   void initState() {
     super.initState();
     _selectedPersona = _personas.first;
-    _l10n.load(_uiLang);
-    _loadDefaultCharacters();
+    _initPersistentState();
   }
 
-  Future<void> _loadDefaultCharacters() async {
+  Future<void> _initPersistentState() async {
+    final savedSettings = await DesktopDb.getAllSettings();
+    if (savedSettings.isNotEmpty) {
+      _baseUrl = savedSettings['baseUrl'] ?? _baseUrl;
+      _apiKey = savedSettings['apiKey']?.isNotEmpty == true ? savedSettings['apiKey']! : _apiKey;
+      _kaggleUser = savedSettings['kaggleUser'] ?? _kaggleUser;
+      _kaggleKey = savedSettings['kaggleKey'] ?? _kaggleKey;
+      _uiLang = savedSettings['uiLang'] ?? _uiLang;
+      _imageProvider = savedSettings['imageProvider'] ?? _imageProvider;
+      _autoTranslateUi = savedSettings['autoTranslateUi'] == 'true';
+    }
+    await _l10n.load(_uiLang);
+
+    var dbChars = await DesktopDb.getCharacters();
+    if (dbChars.isEmpty) {
+      await _seedDefaultCharactersToDb();
+      dbChars = await DesktopDb.getCharacters();
+    }
+
+    final loadedChars = dbChars.map((r) {
+      final b64 = (r['avatarBase64'] ?? '').toString();
+      Uint8List? bytes;
+      if (b64.isNotEmpty) {
+        try {
+          bytes = base64Decode(b64);
+        } catch (_) {}
+      }
+      return CharacterItem(
+        id: r['id'] as String,
+        name: r['name'] as String,
+        personality: (r['personality'] ?? '') as String,
+        systemPrompt: (r['systemPrompt'] ?? '') as String,
+        firstMessage: (r['firstMessage'] ?? '') as String,
+        avatarBytes: bytes,
+      );
+    }).toList();
+
+    final dbSessions = await DesktopDb.getSessions();
+    final loadedSessions = <ChatSessionItem>[];
+    for (final s in dbSessions) {
+      final sId = s['id'] as String;
+      final dbMsgs = await DesktopDb.getMessages(sId);
+      final msgs = dbMsgs.map((m) {
+        final alts = (jsonDecode(m['alternatesJson'] as String) as List).map((e) => e.toString()).toList();
+        return ChatMessageItem(
+          id: m['id'] as String,
+          isUser: (m['isUser'] as int) == 1,
+          alternates: alts,
+          activeIdx: m['activeIdx'] as int,
+          status: m['status'] as String,
+          requestId: (m['requestId'] ?? '').toString().isEmpty ? null : m['requestId'] as String,
+          speakerName: (m['speakerName'] ?? '').toString().isEmpty ? null : m['speakerName'] as String,
+        );
+      }).toList();
+      loadedSessions.add(
+        ChatSessionItem(
+          id: sId,
+          targetId: s['targetId'] as String,
+          isGroup: (s['isGroup'] as int) == 1,
+          title: s['title'] as String,
+          messages: msgs,
+        ),
+      );
+    }
+
+    final dbMems = await DesktopDb.getMemories();
+    for (final m in dbMems) {
+      final tid = m['targetId'] as String;
+      _memories[tid] = (m['summary'] ?? '') as String;
+      final pid = (m['activePersonaId'] ?? '') as String;
+      if (pid.isNotEmpty) _activePersonaPerTarget[tid] = pid;
+    }
+
+    if (mounted) {
+      setState(() {
+        _characters
+          ..clear()
+          ..addAll(loadedChars);
+        _sessions
+          ..clear()
+          ..addAll(loadedSessions);
+        // Never auto-select a character on startup; show Welcome Screen
+        _selectedChar = null;
+        _selectedGroup = null;
+        _activeSession = null;
+      });
+    }
+  }
+
+  Future<void> _seedDefaultCharactersToDb() async {
     try {
       final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
       final charAssets = manifest
@@ -275,34 +364,19 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
           .where((p) => p.startsWith('assets/default_characters/') && p.endsWith('.json'))
           .toList();
 
-      final loaded = <CharacterItem>[];
       for (final assetPath in charAssets) {
         final raw = await rootBundle.loadString(assetPath);
         final map = jsonDecode(raw) as Map<String, dynamic>;
-        Uint8List? avatarBytes;
         final avatarStr = (map['avatar'] ?? '').toString();
-        if (avatarStr.contains('base64,')) {
-          try {
-            avatarBytes = base64Decode(avatarStr.split('base64,').last);
-          } catch (_) {}
-        }
-        loaded.add(
-          CharacterItem(
-            id: (map['id'] ?? '').toString(),
-            name: (map['name'] ?? 'Character').toString(),
-            personality: (map['personality'] ?? '').toString(),
-            systemPrompt: (map['systemPrompt'] ?? '').toString(),
-            firstMessage: (map['firstMessage'] ?? '').toString(),
-            avatarBytes: avatarBytes,
-          ),
+        final b64 = avatarStr.contains('base64,') ? avatarStr.split('base64,').last : '';
+        await DesktopDb.upsertCharacter(
+          id: (map['id'] ?? '').toString(),
+          name: (map['name'] ?? 'Character').toString(),
+          personality: (map['personality'] ?? '').toString(),
+          systemPrompt: (map['systemPrompt'] ?? '').toString(),
+          firstMessage: (map['firstMessage'] ?? '').toString(),
+          avatarBase64: b64,
         );
-      }
-
-      if (mounted && loaded.isNotEmpty) {
-        loaded.sort((a, b) => a.name.compareTo(b.name));
-        setState(() {
-          _characters.addAll(loaded);
-        });
       }
     } catch (_) {}
   }
@@ -341,6 +415,17 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
       );
       _sessions.insert(0, newSess);
       _activeSession = newSess;
+      DesktopDb.upsertSession(id: newSess.id, targetId: newSess.targetId, isGroup: false, title: newSess.title);
+      for (final m in msgs) {
+        DesktopDb.upsertMessage(
+          id: m.id,
+          sessionId: newSess.id,
+          isUser: m.isUser,
+          alternates: m.alternates,
+          activeIdx: m.activeIdx,
+          status: m.status,
+        );
+      }
     } else {
       _activeSession = existing.first;
     }
@@ -375,16 +460,26 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
 
     if (sess.messages.where((m) => m.isUser).isEmpty) {
       sess.title = text.length > 28 ? '${text.substring(0, 28)}…' : text;
+      DesktopDb.upsertSession(id: sess.id, targetId: sess.targetId, isGroup: sess.isGroup, title: sess.title);
     }
 
+    final userMsg = ChatMessageItem(
+      id: 'u_${DateTime.now().millisecondsSinceEpoch}',
+      isUser: true,
+      alternates: [text],
+    );
     setState(() {
-      sess.messages.add(ChatMessageItem(
-        id: 'u_${DateTime.now().millisecondsSinceEpoch}',
-        isUser: true,
-        alternates: [text],
-      ));
+      sess.messages.add(userMsg);
       _isGenerating = true;
     });
+    DesktopDb.upsertMessage(
+      id: userMsg.id,
+      sessionId: sess.id,
+      isUser: true,
+      alternates: userMsg.alternates,
+      activeIdx: 0,
+      status: 'DONE',
+    );
     _scrollToBottom();
 
     await _generateReply(sess, text);
@@ -487,9 +582,29 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
         }
       }
       setState(() => aiMsg.status = 'DONE');
+      DesktopDb.upsertMessage(
+        id: aiMsg.id,
+        sessionId: sess.id,
+        isUser: false,
+        alternates: aiMsg.alternates,
+        activeIdx: aiMsg.activeIdx,
+        status: aiMsg.status,
+        requestId: aiMsg.requestId,
+        speakerName: aiMsg.speakerName,
+      );
       client.close();
     } catch (_) {
       setState(() => aiMsg.status = 'INTERRUPTED');
+      DesktopDb.upsertMessage(
+        id: aiMsg.id,
+        sessionId: sess.id,
+        isUser: false,
+        alternates: aiMsg.alternates,
+        activeIdx: aiMsg.activeIdx,
+        status: 'INTERRUPTED',
+        requestId: aiMsg.requestId,
+        speakerName: aiMsg.speakerName,
+      );
     } finally {
       setState(() => _isGenerating = false);
     }
@@ -683,10 +798,13 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
                           title: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
                           trailing: IconButton(
                             icon: const Icon(Icons.delete_outline, size: 15),
-                            onPressed: () => setState(() {
-                              _sessions.remove(s);
-                              if (_activeSession == s) _activeSession = null;
-                            }),
+                            onPressed: () {
+                              DesktopDb.deleteSession(s.id);
+                              setState(() {
+                                _sessions.remove(s);
+                                if (_activeSession == s) _activeSession = null;
+                              });
+                            },
                           ),
                           onTap: () => setState(() => _activeSession = s),
                         );
@@ -839,7 +957,10 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
                     ? () => _generateReply(sess, '', regenerateMsg: msg)
                     : null,
                 onEdit: () => _showEditMessageDialog(msg),
-                onDelete: () => setState(() => sess.messages.remove(msg)),
+                onDelete: () {
+                  DesktopDb.deleteMessage(msg.id);
+                  setState(() => sess.messages.remove(msg));
+                },
               );
             },
           ),
@@ -977,14 +1098,20 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
             const SizedBox(height: 12),
             TextFormField(
               initialValue: _baseUrl,
-              onChanged: (v) => _baseUrl = v.trim(),
+              onChanged: (v) {
+                _baseUrl = v.trim();
+                DesktopDb.setSetting('baseUrl', _baseUrl);
+              },
               decoration: const InputDecoration(labelText: 'Backend Base URL (https://xxxx.trycloudflare.com)'),
             ),
             const SizedBox(height: 12),
             TextFormField(
               initialValue: _apiKey,
               obscureText: !_revealApiKey,
-              onChanged: (v) => _apiKey = v.trim(),
+              onChanged: (v) {
+                _apiKey = v.trim();
+                DesktopDb.setSetting('apiKey', _apiKey);
+              },
               decoration: InputDecoration(
                 labelText: 'API Key',
                 suffixIcon: TextButton(
@@ -1008,7 +1135,10 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
                 Expanded(
                   child: TextFormField(
                     initialValue: _kaggleUser,
-                    onChanged: (v) => _kaggleUser = v.trim(),
+                    onChanged: (v) {
+                      _kaggleUser = v.trim();
+                      DesktopDb.setSetting('kaggleUser', _kaggleUser);
+                    },
                     decoration: const InputDecoration(labelText: 'Kaggle Username'),
                   ),
                 ),
@@ -1017,7 +1147,10 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
                   child: TextFormField(
                     initialValue: _kaggleKey,
                     obscureText: !_revealKaggleKey,
-                    onChanged: (v) => _kaggleKey = v.trim(),
+                    onChanged: (v) {
+                      _kaggleKey = v.trim();
+                      DesktopDb.setSetting('kaggleKey', _kaggleKey);
+                    },
                     decoration: InputDecoration(
                       labelText: 'Kaggle API Token / Key',
                       suffixIcon: TextButton(
@@ -1368,6 +1501,14 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
                   existing.personality = persCtrl.text;
                   existing.systemPrompt = sysCtrl.text;
                   existing.firstMessage = firstCtrl.text;
+                  DesktopDb.upsertCharacter(
+                    id: existing.id,
+                    name: existing.name,
+                    personality: existing.personality,
+                    systemPrompt: existing.systemPrompt,
+                    firstMessage: existing.firstMessage,
+                    avatarBase64: existing.avatarBytes != null ? base64Encode(existing.avatarBytes!) : null,
+                  );
                 } else {
                   final newC = CharacterItem(
                     id: 'char_${DateTime.now().millisecondsSinceEpoch}',
@@ -1375,6 +1516,13 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
                     personality: persCtrl.text,
                     systemPrompt: sysCtrl.text,
                     firstMessage: firstCtrl.text,
+                  );
+                  DesktopDb.upsertCharacter(
+                    id: newC.id,
+                    name: newC.name,
+                    personality: newC.personality,
+                    systemPrompt: newC.systemPrompt,
+                    firstMessage: newC.firstMessage,
                   );
                   _characters.insert(0, newC);
                   _openCharacter(newC);
@@ -1475,6 +1623,7 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
             FilledButton(
               onPressed: () {
+                DesktopDb.saveMemory(sess.targetId, memCtrl.text, draftPersonaId);
                 setState(() {
                   _memories[sess.targetId] = memCtrl.text;
                   _activePersonaPerTarget[sess.targetId] = draftPersonaId;
