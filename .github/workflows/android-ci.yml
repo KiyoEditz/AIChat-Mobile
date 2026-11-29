@@ -2,7 +2,7 @@ name: Android CI
 
 # Compile check for every change to the Android app. Runs entirely on GitHub
 # Actions, so no local SDK/Gradle setup is needed. Release builds live in
-# release.yml and are triggered by tags.
+# android-release.yml and are triggered by tags.
 
 on:
   push:
@@ -11,11 +11,13 @@ on:
       - "android/**"
       - "assets/default_characters/**"
       - ".github/workflows/android-ci.yml"
+      - ".github/workflows/android-release.yml"
   pull_request:
     paths:
       - "android/**"
       - "assets/default_characters/**"
       - ".github/workflows/android-ci.yml"
+      - ".github/workflows/android-release.yml"
   workflow_dispatch:
 
 permissions:

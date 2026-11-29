@@ -1,0 +1,301 @@
+name: Release (Android APK)
+
+# Builds two signed release APKs (arm64-v8a + armeabi-v7a), verifies their ABIs,
+# and publishes them to a GitHub Release of the repository that runs the workflow.
+#
+# Trigger it by pushing a tag (v2.0.1) or from the Actions tab.
+# Repository secrets (all optional, but recommended for production signing):
+#   ANDROID_KEYSTORE_BASE64     base64 of the .jks file
+#   ANDROID_KEYSTORE_PASSWORD   store password
+#   ANDROID_KEY_ALIAS           key alias
+#   ANDROID_KEY_PASSWORD        key password
+# Without them the APKs are signed with the debug key so they stay installable.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, e.g. 2.0.1 (the workflow creates tag v2.0.1)"
+        required: true
+        type: string
+      versionCode:
+        description: "Optional custom versionCode (default: derived from the version)"
+        required: false
+        default: ""
+        type: string
+      releaseNotes:
+        description: "Optional release notes override (markdown). Leave empty to use CHANGELOG.md / git log."
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      signed: ${{ steps.keystore.outputs.available }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve tag & version
+        id: meta
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$REF_TYPE" = "tag" ]; then
+            TAG="$REF_NAME"
+          else
+            V="$INPUT_VERSION"
+            V="${V#v}"
+            V="$(echo "$V" | tr -d '[:space:]')"
+            if [ -z "$V" ]; then
+              echo "::error::A version input is required for manual runs (e.g. 2.0.1)."
+              exit 1
+            fi
+            TAG="v$V"
+          fi
+          if ! echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "::error::Tag '$TAG' is not a semantic version like v2.0.1."
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Detect signing secrets
+        id: keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "Signing: release keystore from secrets."
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set - APKs will be signed with the debug key."
+          fi
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          # Re-runs replace the previous draft/release for the same tag.
+          gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" \
+            --target "$GITHUB_SHA" \
+            --title "AI Character Chat $TAG" \
+            --draft \
+            --notes "Building release APKs (arm64-v8a + armeabi-v7a)..."
+
+  build:
+    name: Build APKs
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # Same toolchain as the previous pipeline: Gradle 8.9 + AGP 8.5.2 + Kotlin 2.0.20.
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "8.9"
+
+      - name: Restore signing keystore
+        if: needs.prepare.outputs.signed == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 --decode > android/app/release-keystore.jks
+
+      - name: Bundle default characters
+        run: |
+          mkdir -p android/app/src/main/assets/default_characters
+          cp assets/default_characters/*.json android/app/src/main/assets/default_characters/
+
+      - name: Build release APKs (arm64-v8a + armeabi-v7a)
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_NAME: ${{ needs.prepare.outputs.version }}
+          VERSION_CODE: ${{ inputs.versionCode }}
+        run: |
+          VERSION_ARGS="-PversionName=$VERSION_NAME"
+          if [ -n "$VERSION_CODE" ]; then
+            VERSION_ARGS="$VERSION_ARGS -PversionCode=$VERSION_CODE"
+          fi
+          gradle assembleRelease $VERSION_ARGS --no-daemon --console=plain --stacktrace
+
+      - name: Verify APK ABIs
+        run: |
+          python3 - <<'PY'
+          import glob, sys, zipfile, os
+
+          expected = {"arm64-v8a", "armeabi-v7a"}
+          apks = sorted(glob.glob("android/app/build/outputs/apk/release/*.apk"))
+          if len(apks) != 2:
+              sys.exit(f"Expected exactly 2 release APKs, found {len(apks)}: {apks}")
+
+          seen = set()
+          for path in apks:
+              with zipfile.ZipFile(path) as z:
+                  abis = {
+                      name.split("/")[1]
+                      for name in z.namelist()
+                      if name.startswith("lib/") and name.count("/") >= 2
+                  }
+              extra = abis - expected
+              if extra:
+                  sys.exit(f"{os.path.basename(path)} contains unexpected ABIs: {sorted(extra)}")
+              if len(abis) != 1:
+                  sys.exit(f"{os.path.basename(path)} must contain exactly one ABI, found {sorted(abis) or 'none'}")
+              abi = abis.pop()
+              seen.add(abi)
+              print(f"OK  {os.path.basename(path)}  ABI={abi}  size={os.path.getsize(path) / 1024 / 1024:.1f} MiB")
+
+          if seen != expected:
+              sys.exit(f"Missing ABIs: {sorted(expected - seen)}")
+          print("All APKs contain only arm64-v8a / armeabi-v7a.")
+          PY
+
+      - name: Name APKs
+        run: |
+          V="${{ needs.prepare.outputs.version }}"
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-arm64-v8a-release.apk \
+             "dist/AIChat-${V}-arm64-v8a.apk"
+          cp android/app/build/outputs/apk/release/app-armeabi-v7a-release.apk \
+             "dist/AIChat-${V}-armeabi-v7a.apk"
+          ls -lh dist
+
+      - name: Upload APKs to draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ needs.prepare.outputs.tag }}"
+          for i in 1 2 3; do
+            gh release upload "$TAG" dist/*.apk --clobber && break || sleep 5
+          done
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-apks
+          path: dist/*.apk
+          retention-days: 7
+
+  publish:
+    name: Publish release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Download APKs
+        uses: actions/download-artifact@v8
+        with:
+          name: release-apks
+          path: dist
+
+      - name: Generate checksums
+        run: |
+          cd dist
+          sha256sum *.apk | tee sha256sums.txt
+
+      - name: Compose release body
+        env:
+          V: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          NOTES_OVERRIDE: ${{ inputs.releaseNotes }}
+          SIGNED: ${{ needs.prepare.outputs.signed }}
+        run: |
+          if [ -n "$NOTES_OVERRIDE" ]; then
+            printf "%b\n" "$NOTES_OVERRIDE" > /tmp/notes.md
+          elif [ -f CHANGELOG.md ] && grep -q "## \[v$V\]" CHANGELOG.md; then
+            awk -v v="v$V" 'index($0, "## [" v "]") == 1 { flag=1; next } flag && /^## \[/ { exit } flag { print }' \
+              CHANGELOG.md > /tmp/notes.md
+          else
+            PREV_TAG="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
+            {
+              if [ -n "$PREV_TAG" ]; then
+                echo "Changes since $PREV_TAG:"
+                echo ""
+                git log --pretty='- %s (%h)' "$PREV_TAG..HEAD" | head -30
+              else
+                git log --pretty='- %s (%h)' -15
+              fi
+            } > /tmp/notes.md
+          fi
+
+          {
+            echo "# AI Character Chat $TAG"
+            echo ""
+            cat /tmp/notes.md
+            echo ""
+            echo "---"
+            echo ""
+            echo "## APK"
+            echo ""
+            echo "| File | Size | SHA-256 |"
+            echo "|---|---|---|"
+            while read -r hash file; do
+              size=$(du -h "dist/$file" | cut -f1)
+              echo "| \`$file\` | $size | \`$hash\` |"
+            done < dist/sha256sums.txt
+            echo ""
+            echo "- \`arm64-v8a\` — modern phones (recommended)."
+            echo "- \`armeabi-v7a\` — older 32-bit phones."
+            echo ""
+            if [ "$SIGNED" != "true" ]; then
+              echo "> **Note:** this build is signed with the debug key because the signing secrets are not configured."
+              echo "> Add \`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEYSTORE_PASSWORD\`, \`ANDROID_KEY_ALIAS\` and \`ANDROID_KEY_PASSWORD\` to get a production signature."
+              echo ""
+            fi
+            echo "---"
+            echo ""
+            echo "Minimum Android 8.0 (API 26). Connect it to a Kaggle GPU backend via Settings → Kaggle."
+          } > /tmp/release-body.md
+          cat /tmp/release-body.md
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ needs.prepare.outputs.tag }}"
+          gh release upload "$TAG" dist/sha256sums.txt --clobber
+          gh release edit "$TAG" \
+            --notes-file /tmp/release-body.md \
+            --draft=false \
+            --latest
