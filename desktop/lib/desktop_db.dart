@@ -15,15 +15,19 @@ class DesktopDb {
     final dbPath = '${dir.path}${Platform.pathSeparator}aichat_desktop.db';
     _db = await openDatabase(
       dbPath,
-      version: 1,
+      version: 2,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE characters (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
+            gender TEXT,
+            age TEXT,
             personality TEXT,
-            systemPrompt TEXT,
+            scenario TEXT,
             firstMessage TEXT,
+            exampleDialogue TEXT,
+            systemPrompt TEXT,
             avatarBase64 TEXT,
             updatedAt INTEGER
           )
@@ -62,6 +66,8 @@ class DesktopDb {
         await db.execute('''
           CREATE TABLE memories (
             targetId TEXT PRIMARY KEY,
+            factsJson TEXT,
+            eventsJson TEXT,
             summary TEXT,
             activePersonaId TEXT
           )
@@ -72,6 +78,22 @@ class DesktopDb {
             value TEXT
           )
         ''');
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          for (final sql in [
+            'ALTER TABLE characters ADD COLUMN gender TEXT',
+            'ALTER TABLE characters ADD COLUMN age TEXT',
+            'ALTER TABLE characters ADD COLUMN scenario TEXT',
+            'ALTER TABLE characters ADD COLUMN exampleDialogue TEXT',
+            'ALTER TABLE memories ADD COLUMN factsJson TEXT',
+            'ALTER TABLE memories ADD COLUMN eventsJson TEXT',
+          ]) {
+            try {
+              await db.execute(sql);
+            } catch (_) {}
+          }
+        }
       },
     );
     return _db!;
@@ -91,9 +113,13 @@ class DesktopDb {
   static Future<void> upsertCharacter({
     required String id,
     required String name,
+    String gender = '',
+    String age = '',
     required String personality,
-    required String systemPrompt,
+    String scenario = '',
     required String firstMessage,
+    String exampleDialogue = '',
+    required String systemPrompt,
     String? avatarBase64,
   }) async {
     final db = await instance();
@@ -102,14 +128,23 @@ class DesktopDb {
       {
         'id': id,
         'name': name,
+        'gender': gender,
+        'age': age,
         'personality': personality,
-        'systemPrompt': systemPrompt,
+        'scenario': scenario,
         'firstMessage': firstMessage,
+        'exampleDialogue': exampleDialogue,
+        'systemPrompt': systemPrompt,
         'avatarBase64': avatarBase64 ?? '',
         'updatedAt': DateTime.now().millisecondsSinceEpoch,
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+  }
+
+  static Future<void> deleteCharacter(String id) async {
+    final db = await instance();
+    await db.delete('characters', where: 'id = ?', whereArgs: [id]);
   }
 
   static Future<List<Map<String, Object?>>> getCharacters() async {
@@ -187,11 +222,23 @@ class DesktopDb {
     return db.query('messages', where: 'sessionId = ?', whereArgs: [sessionId], orderBy: 'createdAt ASC');
   }
 
-  static Future<void> saveMemory(String targetId, String summary, String? personaId) async {
+  static Future<void> saveMemory({
+    required String targetId,
+    required List<String> facts,
+    required List<String> events,
+    required String summary,
+    String? personaId,
+  }) async {
     final db = await instance();
     await db.insert(
       'memories',
-      {'targetId': targetId, 'summary': summary, 'activePersonaId': personaId ?? ''},
+      {
+        'targetId': targetId,
+        'factsJson': jsonEncode(facts),
+        'eventsJson': jsonEncode(events),
+        'summary': summary,
+        'activePersonaId': personaId ?? '',
+      },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
   }

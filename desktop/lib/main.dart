@@ -15,19 +15,40 @@ void main() {
 class CharacterItem {
   String id;
   String name;
+  String gender;
+  String age;
   String personality;
-  String systemPrompt;
+  String scenario;
   String firstMessage;
+  String exampleDialogue;
+  String systemPrompt;
   Uint8List? avatarBytes;
 
   CharacterItem({
     required this.id,
     required this.name,
+    this.gender = '',
+    this.age = '',
     required this.personality,
-    required this.systemPrompt,
+    this.scenario = '',
     required this.firstMessage,
+    this.exampleDialogue = '',
+    required this.systemPrompt,
     this.avatarBytes,
   });
+}
+
+class MemoryData {
+  List<String> facts;
+  List<String> events;
+  String summary;
+
+  MemoryData({
+    List<String>? facts,
+    List<String>? events,
+    this.summary = '',
+  })  : facts = facts ?? [],
+        events = events ?? [];
 }
 
 class GroupItem {
@@ -209,7 +230,7 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
   ChatSessionItem? _activeSession;
 
   // Memory per targetId
-  final Map<String, String> _memories = {};
+  final Map<String, MemoryData> _memories = {};
   final Map<String, String> _activePersonaPerTarget = {};
 
   final TextEditingController _inputCtrl = TextEditingController();
@@ -307,9 +328,13 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
       return CharacterItem(
         id: r['id'] as String,
         name: r['name'] as String,
+        gender: (r['gender'] ?? '') as String,
+        age: (r['age'] ?? '') as String,
         personality: (r['personality'] ?? '') as String,
-        systemPrompt: (r['systemPrompt'] ?? '') as String,
+        scenario: (r['scenario'] ?? '') as String,
         firstMessage: (r['firstMessage'] ?? '') as String,
+        exampleDialogue: (r['exampleDialogue'] ?? '') as String,
+        systemPrompt: (r['systemPrompt'] ?? '') as String,
         avatarBytes: bytes,
       );
     }).toList();
@@ -345,7 +370,21 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
     final dbMems = await DesktopDb.getMemories();
     for (final m in dbMems) {
       final tid = m['targetId'] as String;
-      _memories[tid] = (m['summary'] ?? '') as String;
+      List<String> facts = [];
+      List<String> events = [];
+      try {
+        final fRaw = (m['factsJson'] ?? '').toString();
+        if (fRaw.isNotEmpty) facts = (jsonDecode(fRaw) as List).map((e) => e.toString()).toList();
+      } catch (_) {}
+      try {
+        final eRaw = (m['eventsJson'] ?? '').toString();
+        if (eRaw.isNotEmpty) events = (jsonDecode(eRaw) as List).map((e) => e.toString()).toList();
+      } catch (_) {}
+      _memories[tid] = MemoryData(
+        facts: facts,
+        events: events,
+        summary: (m['summary'] ?? '') as String,
+      );
       final pid = (m['activePersonaId'] ?? '') as String;
       if (pid.isNotEmpty) _activePersonaPerTarget[tid] = pid;
     }
@@ -382,9 +421,13 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
         await DesktopDb.upsertCharacter(
           id: (map['id'] ?? '').toString(),
           name: (map['name'] ?? 'Character').toString(),
+          gender: (map['gender'] ?? '').toString(),
+          age: (map['age'] ?? '').toString(),
           personality: (map['personality'] ?? '').toString(),
-          systemPrompt: (map['systemPrompt'] ?? '').toString(),
+          scenario: (map['scenario'] ?? '').toString(),
           firstMessage: (map['firstMessage'] ?? '').toString(),
+          exampleDialogue: (map['exampleDialogue'] ?? '').toString(),
+          systemPrompt: (map['systemPrompt'] ?? '').toString(),
           avatarBase64: b64,
         );
       }
@@ -420,7 +463,7 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
         id: 'sess_${DateTime.now().millisecondsSinceEpoch}',
         targetId: char.id,
         isGroup: false,
-        title: 'Chat #${existing.length + 1}',
+        title: 'New Chat',
         messages: msgs,
       );
       _sessions.insert(0, newSess);
@@ -451,11 +494,12 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
         id: 'gsess_${DateTime.now().millisecondsSinceEpoch}',
         targetId: group.id,
         isGroup: true,
-        title: '${group.name} #${existing.length + 1}',
+        title: 'New Chat',
         messages: [],
       );
       _sessions.insert(0, newSess);
       _activeSession = newSess;
+      DesktopDb.upsertSession(id: newSess.id, targetId: newSess.targetId, isGroup: true, title: newSess.title);
     } else {
       _activeSession = existing.first;
     }
@@ -547,8 +591,17 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
 
     try {
       final userName = _activeUserName(sess.targetId);
-      final memText = _memories[sess.targetId] ?? '';
+      final memData = _memories[sess.targetId];
+      final memParts = <String>[];
+      if (memData != null) {
+        if (memData.facts.isNotEmpty) memParts.add('Facts: ${memData.facts.join('; ')}');
+        if (memData.events.isNotEmpty) memParts.add('Events: ${memData.events.join('; ')}');
+        if (memData.summary.isNotBlank) memParts.add('Summary: ${memData.summary}');
+      }
+      final memText = memParts.join('\n');
       final sysPrompt = '${responder.systemPrompt}\n${responder.personality}'
+              '${responder.scenario.isNotBlank ? '\n[Scenario]\n${responder.scenario}' : ''}'
+              '${responder.exampleDialogue.isNotBlank ? '\n[Example Dialogue]\n${responder.exampleDialogue}' : ''}'
               '${memText.isNotBlank ? '\n[Memory]\n$memText' : ''}'
           .replaceAll(RegExp(r'\{\{user\}\}', caseSensitive: false), userName);
 
@@ -916,6 +969,14 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
                 ],
               ),
               const Spacer(),
+              IconButton(
+                tooltip: 'New Chat',
+                icon: const Icon(Icons.add_comment_outlined, size: 19),
+                onPressed: () {
+                  if (_selectedChar != null) _openCharacter(_selectedChar!, forceNewSession: true);
+                  if (_selectedGroup != null) _openGroup(_selectedGroup!, forceNewSession: true);
+                },
+              ),
               if (_selectedChar != null)
                 IconButton(
                   tooltip: 'Edit Character',
@@ -923,18 +984,9 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
                   onPressed: () => _showCharacterDialog(existing: _selectedChar),
                 ),
               IconButton(
-                tooltip: 'Memory & Persona',
-                icon: const Icon(Icons.psychology_outlined, size: 20),
+                tooltip: 'View Memory',
+                icon: const Icon(Icons.schedule, size: 19),
                 onPressed: () => _showMemoryModal(sess),
-              ),
-              const SizedBox(width: 6),
-              FilledButton.tonalIcon(
-                onPressed: () {
-                  if (_selectedChar != null) _openCharacter(_selectedChar!, forceNewSession: true);
-                  if (_selectedGroup != null) _openGroup(_selectedGroup!, forceNewSession: true);
-                },
-                icon: const Icon(Icons.add_comment_outlined, size: 16),
-                label: const Text('New Chat', style: TextStyle(fontSize: 12.5)),
               ),
             ],
           ),
@@ -1898,77 +1950,303 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
     );
   }
 
-  // ═══ MODALS (Character, Group, Memory, Sampler, Edit Message) ═══
+  // ═══ MODALS (Matches public/index.html 1:1) ═══
   void _showCharacterDialog({CharacterItem? existing}) {
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    String gender = existing?.gender ?? '';
+    if (!['', 'male', 'female', 'non-binary'].contains(gender.toLowerCase())) gender = '';
+    gender = gender.toLowerCase();
+    final ageCtrl = TextEditingController(text: existing?.age ?? '');
     final persCtrl = TextEditingController(text: existing?.personality ?? '');
-    final sysCtrl = TextEditingController(text: existing?.systemPrompt ?? '');
+    final scenCtrl = TextEditingController(text: existing?.scenario ?? '');
     final firstCtrl = TextEditingController(text: existing?.firstMessage ?? '');
+    final exCtrl = TextEditingController(text: existing?.exampleDialogue ?? '');
+    final sysCtrl = TextEditingController(text: existing?.systemPrompt ?? '');
+    Uint8List? draftAvatarBytes = existing?.avatarBytes;
+    bool showSearchPanel = false;
+    final searchCtrl = TextEditingController();
+    List<String> searchResults = [];
+    int searchIdx = 0;
+    String searchStatus = '';
 
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(existing == null ? 'New Character' : 'Edit Character'),
-        content: SizedBox(
-          width: 440,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Name')),
-                const SizedBox(height: 10),
-                TextField(controller: persCtrl, maxLines: 3, decoration: const InputDecoration(labelText: 'Personality')),
-                const SizedBox(height: 10),
-                TextField(controller: sysCtrl, maxLines: 3, decoration: const InputDecoration(labelText: 'System Prompt ({{user}})')),
-                const SizedBox(height: 10),
-                TextField(controller: firstCtrl, maxLines: 3, decoration: const InputDecoration(labelText: 'First Message')),
-              ],
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: Text(existing == null ? 'Create New Character' : 'Edit Character'),
+          content: SizedBox(
+            width: 640,
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: nameCtrl,
+                          decoration: const InputDecoration(labelText: 'Character Name', hintText: 'E.g.: Luna, Sakura, Aiden...'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          initialValue: gender,
+                          decoration: const InputDecoration(labelText: 'Gender'),
+                          items: const [
+                            DropdownMenuItem(value: '', child: Text('Not specified')),
+                            DropdownMenuItem(value: 'male', child: Text('Male')),
+                            DropdownMenuItem(value: 'female', child: Text('Female')),
+                            DropdownMenuItem(value: 'non-binary', child: Text('Non-binary')),
+                          ],
+                          onChanged: (v) => setLocal(() => gender = v ?? ''),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextField(
+                          controller: ageCtrl,
+                          decoration: const InputDecoration(labelText: 'Age', hintText: 'E.g.: 18, 20s...'),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Column(
+                        children: [
+                          Container(
+                            width: 60,
+                            height: 60,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: Theme.of(ctx).dividerColor),
+                              image: draftAvatarBytes != null
+                                  ? DecorationImage(image: MemoryImage(draftAvatarBytes!), fit: BoxFit.cover)
+                                  : null,
+                            ),
+                            alignment: Alignment.center,
+                            child: draftAvatarBytes == null
+                                ? const Icon(Icons.person_outline, size: 24)
+                                : null,
+                          ),
+                          TextButton(
+                            onPressed: () => setLocal(() => showSearchPanel = !showSearchPanel),
+                            child: const Text('Search', style: TextStyle(fontSize: 11.5)),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  if (showSearchPanel) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Theme.of(ctx).dividerColor),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Search Avatar (${_imageProvider.toUpperCase()})', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: searchCtrl,
+                                  decoration: const InputDecoration(hintText: 'Search keyword...'),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              OutlinedButton(
+                                onPressed: () async {
+                                  final q = Uri.encodeComponent(searchCtrl.text.trim());
+                                  if (q.isEmpty) return;
+                                  setLocal(() => searchStatus = 'Searching...');
+                                  try {
+                                    if (_imageProvider == 'wikimedia') {
+                                      final r = await http.get(Uri.parse(
+                                          'https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=$q&gsrnamespace=6&gsrlimit=15&prop=imageinfo&iiprop=url&format=json'));
+                                      final pages = (jsonDecode(r.body)['query']?['pages'] as Map?) ?? {};
+                                      searchResults = pages.values
+                                          .map((p) => p['imageinfo']?[0]?['url']?.toString() ?? '')
+                                          .where((u) => u.isNotEmpty)
+                                          .toList();
+                                    } else {
+                                      final r = await http.get(
+                                        Uri.parse(
+                                            'https://www.pinterest.com/resource/BaseSearchResource/get/?data=${Uri.encodeComponent('{"options":{"query":"${searchCtrl.text.trim()}"}}')}'),
+                                        headers: {'X-Requested-With': 'XMLHttpRequest', 'User-Agent': 'Mozilla/5.0'},
+                                      );
+                                      final matches = RegExp(r'https://i\.pinimg\.com/originals/[^"\\]+\.(?:jpg|jpeg|png|webp)').allMatches(r.body);
+                                      searchResults = matches.map((m) => m.group(0)!).toSet().take(15).toList();
+                                    }
+                                    searchIdx = 0;
+                                    setLocal(() => searchStatus = searchResults.isEmpty ? 'No results.' : '1 / ${searchResults.length}');
+                                  } catch (e) {
+                                    setLocal(() => searchStatus = 'Error: $e');
+                                  }
+                                },
+                                child: const Text('Search'),
+                              ),
+                            ],
+                          ),
+                          if (searchResults.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                IconButton(
+                                  onPressed: () => setLocal(() {
+                                    searchIdx = (searchIdx - 1).clamp(0, searchResults.length - 1);
+                                    searchStatus = '${searchIdx + 1} / ${searchResults.length}';
+                                  }),
+                                  icon: const Icon(Icons.chevron_left),
+                                ),
+                                Expanded(
+                                  child: Image.network(searchResults[searchIdx], height: 110, fit: BoxFit.contain,
+                                      errorBuilder: (_, __, ___) => const Text('Preview unavailable')),
+                                ),
+                                IconButton(
+                                  onPressed: () => setLocal(() {
+                                    searchIdx = (searchIdx + 1).clamp(0, searchResults.length - 1);
+                                    searchStatus = '${searchIdx + 1} / ${searchResults.length}';
+                                  }),
+                                  icon: const Icon(Icons.chevron_right),
+                                ),
+                                FilledButton(
+                                  onPressed: () async {
+                                    try {
+                                      final r = await http.get(Uri.parse(searchResults[searchIdx]));
+                                      setLocal(() => draftAvatarBytes = r.bodyBytes);
+                                    } catch (_) {}
+                                  },
+                                  child: const Text('Use This Image'),
+                                ),
+                              ],
+                            ),
+                          ],
+                          if (searchStatus.isNotEmpty) Text(searchStatus, style: const TextStyle(fontSize: 11)),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: persCtrl,
+                    maxLines: 4,
+                    decoration: const InputDecoration(
+                      labelText: 'Personality & Description',
+                      helperText: 'More details produce more consistent responses.',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: scenCtrl,
+                    maxLines: 3,
+                    decoration: const InputDecoration(labelText: 'Scenario / Setting'),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: firstCtrl,
+                    maxLines: 3,
+                    decoration: const InputDecoration(labelText: 'First Message'),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: exCtrl,
+                    maxLines: 3,
+                    decoration: const InputDecoration(labelText: 'Example Dialogue (optional)'),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: sysCtrl,
+                    maxLines: 3,
+                    decoration: const InputDecoration(labelText: 'Additional System Prompt (optional)'),
+                  ),
+                ],
+              ),
             ),
           ),
+          actions: [
+            if (existing != null)
+              TextButton(
+                style: TextButton.styleFrom(foregroundColor: const Color(0xFFD96B6B)),
+                onPressed: () {
+                  DesktopDb.deleteCharacter(existing.id);
+                  setState(() {
+                    _characters.remove(existing);
+                    if (_selectedChar == existing) {
+                      _selectedChar = null;
+                      _activeSession = null;
+                    }
+                  });
+                  Navigator.pop(ctx);
+                },
+                child: const Text('Delete'),
+              ),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () {
+                if (nameCtrl.text.trim().isEmpty) return;
+                setState(() {
+                  if (existing != null) {
+                    existing.name = nameCtrl.text.trim();
+                    existing.gender = gender;
+                    existing.age = ageCtrl.text.trim();
+                    existing.personality = persCtrl.text;
+                    existing.scenario = scenCtrl.text;
+                    existing.firstMessage = firstCtrl.text;
+                    existing.exampleDialogue = exCtrl.text;
+                    existing.systemPrompt = sysCtrl.text;
+                    existing.avatarBytes = draftAvatarBytes;
+                    DesktopDb.upsertCharacter(
+                      id: existing.id,
+                      name: existing.name,
+                      gender: existing.gender,
+                      age: existing.age,
+                      personality: existing.personality,
+                      scenario: existing.scenario,
+                      firstMessage: existing.firstMessage,
+                      exampleDialogue: existing.exampleDialogue,
+                      systemPrompt: existing.systemPrompt,
+                      avatarBase64: draftAvatarBytes != null ? base64Encode(draftAvatarBytes!) : null,
+                    );
+                  } else {
+                    final newC = CharacterItem(
+                      id: 'char_${DateTime.now().millisecondsSinceEpoch}',
+                      name: nameCtrl.text.trim(),
+                      gender: gender,
+                      age: ageCtrl.text.trim(),
+                      personality: persCtrl.text,
+                      scenario: scenCtrl.text,
+                      firstMessage: firstCtrl.text,
+                      exampleDialogue: exCtrl.text,
+                      systemPrompt: sysCtrl.text,
+                      avatarBytes: draftAvatarBytes,
+                    );
+                    DesktopDb.upsertCharacter(
+                      id: newC.id,
+                      name: newC.name,
+                      gender: newC.gender,
+                      age: newC.age,
+                      personality: newC.personality,
+                      scenario: newC.scenario,
+                      firstMessage: newC.firstMessage,
+                      exampleDialogue: newC.exampleDialogue,
+                      systemPrompt: newC.systemPrompt,
+                      avatarBase64: draftAvatarBytes != null ? base64Encode(draftAvatarBytes!) : null,
+                    );
+                    _characters.insert(0, newC);
+                    _openCharacter(newC);
+                  }
+                });
+                Navigator.pop(ctx);
+              },
+              child: const Text('Save Character'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () {
-              if (nameCtrl.text.trim().isEmpty) return;
-              setState(() {
-                if (existing != null) {
-                  existing.name = nameCtrl.text.trim();
-                  existing.personality = persCtrl.text;
-                  existing.systemPrompt = sysCtrl.text;
-                  existing.firstMessage = firstCtrl.text;
-                  DesktopDb.upsertCharacter(
-                    id: existing.id,
-                    name: existing.name,
-                    personality: existing.personality,
-                    systemPrompt: existing.systemPrompt,
-                    firstMessage: existing.firstMessage,
-                    avatarBase64: existing.avatarBytes != null ? base64Encode(existing.avatarBytes!) : null,
-                  );
-                } else {
-                  final newC = CharacterItem(
-                    id: 'char_${DateTime.now().millisecondsSinceEpoch}',
-                    name: nameCtrl.text.trim(),
-                    personality: persCtrl.text,
-                    systemPrompt: sysCtrl.text,
-                    firstMessage: firstCtrl.text,
-                  );
-                  DesktopDb.upsertCharacter(
-                    id: newC.id,
-                    name: newC.name,
-                    personality: newC.personality,
-                    systemPrompt: newC.systemPrompt,
-                    firstMessage: newC.firstMessage,
-                  );
-                  _characters.insert(0, newC);
-                  _openCharacter(newC);
-                }
-              });
-              Navigator.pop(ctx);
-            },
-            child: const Text('Save'),
-          ),
-        ],
       ),
     );
   }
@@ -2027,49 +2305,220 @@ class _DesktopMainScreenState extends State<DesktopMainScreen> {
   }
 
   void _showMemoryModal(ChatSessionItem sess) {
-    final memCtrl = TextEditingController(text: _memories[sess.targetId] ?? '');
+    final existing = _memories[sess.targetId] ?? MemoryData();
+    final draftFacts = List<String>.from(existing.facts);
+    final draftEvents = List<String>.from(existing.events);
+    final summaryCtrl = TextEditingController(text: existing.summary);
+    final factCtrl = TextEditingController();
+    final eventCtrl = TextEditingController();
     String draftPersonaId = _activePersonaPerTarget[sess.targetId] ?? _personas.first.id;
+    final targetName = _selectedChar?.name ?? _selectedGroup?.name ?? 'Character';
 
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          title: const Text('Memory & Active Persona'),
-          content: SizedBox(
-            width: 460,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                DropdownButtonFormField<String>(
-                  initialValue: draftPersonaId,
-                  decoration: const InputDecoration(labelText: 'Active Persona ({{user}})'),
-                  items: _personas.map((p) => DropdownMenuItem(value: p.id, child: Text(p.name))).toList(),
-                  onChanged: (v) => setLocal(() => draftPersonaId = v ?? draftPersonaId),
+        builder: (ctx, setLocal) {
+          final activeP = _personas.where((p) => p.id == draftPersonaId).firstOrNull ?? _personas.first;
+          return AlertDialog(
+            title: Text('Memory — $targetName'),
+            content: SizedBox(
+              width: 620,
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // 1. Remembered Facts
+                    const Text('Remembered Facts', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 6),
+                    if (draftFacts.isNotEmpty)
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: draftFacts
+                            .map((f) => Chip(
+                                  label: Text(f, style: const TextStyle(fontSize: 12)),
+                                  onDeleted: () => setLocal(() => draftFacts.remove(f)),
+                                ))
+                            .toList(),
+                      ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: factCtrl,
+                            decoration: const InputDecoration(hintText: 'Add new fact...'),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        OutlinedButton(
+                          onPressed: () {
+                            if (factCtrl.text.trim().isEmpty) return;
+                            setLocal(() {
+                              draftFacts.add(factCtrl.text.trim());
+                              factCtrl.clear();
+                            });
+                          },
+                          child: const Text('+ Add'),
+                        ),
+                      ],
+                    ),
+                    const Divider(height: 24),
+
+                    // 2. User Persona (Draft-Safe + Manage in Settings)
+                    Row(
+                      children: [
+                        const Text('User Persona', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                        const Spacer(),
+                        TextButton(
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            setState(() {
+                              _showSettings = true;
+                              _settingsTab = 2; // Jump to Persona tab
+                            });
+                          },
+                          child: const Text('Manage in Settings', style: TextStyle(fontSize: 12)),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: _personas.map((p) {
+                        final selected = p.id == draftPersonaId;
+                        return ChoiceChip(
+                          label: Text(p.name),
+                          selected: selected,
+                          onSelected: (_) => setLocal(() => draftPersonaId = p.id),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 8),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: Theme.of(ctx).dividerColor),
+                      ),
+                      child: Text(
+                        '${activeP.name} • ${activeP.gender}'
+                        '${activeP.age.isNotEmpty ? ' • Age ${activeP.age}' : ''}'
+                        '${activeP.height.isNotEmpty ? ' • ${activeP.height}cm' : ''}'
+                        '${activeP.weight.isNotEmpty ? ' • ${activeP.weight}kg' : ''}',
+                        style: const TextStyle(fontSize: 12.5),
+                      ),
+                    ),
+                    const Divider(height: 24),
+
+                    // 3. Important Events
+                    const Text('Important Events', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 6),
+                    if (draftEvents.isNotEmpty)
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: draftEvents
+                            .map((ev) => Chip(
+                                  label: Text(ev, style: const TextStyle(fontSize: 12)),
+                                  onDeleted: () => setLocal(() => draftEvents.remove(ev)),
+                                ))
+                            .toList(),
+                      ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: eventCtrl,
+                            decoration: const InputDecoration(hintText: 'Add event...'),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        OutlinedButton(
+                          onPressed: () {
+                            if (eventCtrl.text.trim().isEmpty) return;
+                            setLocal(() {
+                              draftEvents.add(eventCtrl.text.trim());
+                              eventCtrl.clear();
+                            });
+                          },
+                          child: const Text('+ Add'),
+                        ),
+                      ],
+                    ),
+                    const Divider(height: 24),
+
+                    // 4. Chat Summaries
+                    const Text('Chat Summaries', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: summaryCtrl,
+                      maxLines: 3,
+                      decoration: const InputDecoration(hintText: 'Conversation summary...'),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: memCtrl,
-                  maxLines: 5,
-                  decoration: const InputDecoration(labelText: 'Memory Summary & Facts'),
-                ),
-              ],
+              ),
             ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-            FilledButton(
-              onPressed: () {
-                DesktopDb.saveMemory(sess.targetId, memCtrl.text, draftPersonaId);
-                setState(() {
-                  _memories[sess.targetId] = memCtrl.text;
-                  _activePersonaPerTarget[sess.targetId] = draftPersonaId;
-                });
-                Navigator.pop(ctx);
-              },
-              child: const Text('Save'),
-            ),
-          ],
-        ),
+            actions: [
+              OutlinedButton(
+                onPressed: _baseUrl.isEmpty
+                    ? null
+                    : () async {
+                        // AI Summarize Chat via llama-server
+                        try {
+                          final transcript = sess.messages
+                              .take(25)
+                              .map((m) => '[${m.isUser ? activeP.name : targetName}]: ${m.activeText}')
+                              .join('\n');
+                          final resp = await http.post(
+                            Uri.parse('${_baseUrl.replaceAll(RegExp(r'/+$'), '')}/v1/chat/completions'),
+                            headers: {'Authorization': 'Bearer $_apiKey', 'Content-Type': 'application/json'},
+                            body: jsonEncode({
+                              'model': _modelAlias,
+                              'stream': false,
+                              'messages': [
+                                {'role': 'system', 'content': 'Summarize key facts and events concisely in 3-5 sentences.'},
+                                {'role': 'user', 'content': transcript},
+                              ],
+                            }),
+                          );
+                          final body = jsonDecode(resp.body);
+                          final text = body['choices']?[0]?['message']?['content']?.toString() ?? '';
+                          if (text.isNotEmpty) setLocal(() => summaryCtrl.text = text.trim());
+                        } catch (_) {}
+                      },
+                child: const Text('AI Summarize Chat'),
+              ),
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+              FilledButton(
+                onPressed: () {
+                  DesktopDb.saveMemory(
+                    targetId: sess.targetId,
+                    facts: draftFacts,
+                    events: draftEvents,
+                    summary: summaryCtrl.text.trim(),
+                    personaId: draftPersonaId,
+                  );
+                  setState(() {
+                    _memories[sess.targetId] = MemoryData(
+                      facts: draftFacts,
+                      events: draftEvents,
+                      summary: summaryCtrl.text.trim(),
+                    );
+                    _activePersonaPerTarget[sess.targetId] = draftPersonaId;
+                  });
+                  Navigator.pop(ctx);
+                },
+                child: const Text('Save Memory'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
