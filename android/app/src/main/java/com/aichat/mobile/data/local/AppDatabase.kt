@@ -21,6 +21,7 @@ import androidx.room.RoomDatabase
 abstract class AppDatabase : RoomDatabase() {
     abstract fun characterDao(): CharacterDao
     abstract fun personaDao(): PersonaDao
+    abstract fun groupDao(): GroupDao
     abstract fun chatDao(): ChatDao
     abstract fun memoryDao(): MemoryDao
     abstract fun notificationDao(): NotificationDao
