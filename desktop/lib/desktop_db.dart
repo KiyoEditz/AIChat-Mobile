@@ -15,7 +15,7 @@ class DesktopDb {
     final dbPath = '${dir.path}${Platform.pathSeparator}aichat_desktop.db';
     _db = await openDatabase(
       dbPath,
-      version: 2,
+      version: 3,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE characters (
@@ -29,6 +29,18 @@ class DesktopDb {
             exampleDialogue TEXT,
             systemPrompt TEXT,
             avatarBase64 TEXT,
+            updatedAt INTEGER
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE personas (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            gender TEXT,
+            age TEXT,
+            height TEXT,
+            weight TEXT,
+            extraAttributesJson TEXT,
             updatedAt INTEGER
           )
         ''');
@@ -93,6 +105,22 @@ class DesktopDb {
               await db.execute(sql);
             } catch (_) {}
           }
+        }
+        if (oldVersion < 3) {
+          try {
+            await db.execute('''
+              CREATE TABLE IF NOT EXISTS personas (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                gender TEXT,
+                age TEXT,
+                height TEXT,
+                weight TEXT,
+                extraAttributesJson TEXT,
+                updatedAt INTEGER
+              )
+            ''');
+          } catch (_) {}
         }
       },
     );
@@ -246,5 +274,71 @@ class DesktopDb {
   static Future<List<Map<String, Object?>>> getMemories() async {
     final db = await instance();
     return db.query('memories');
+  }
+
+  static Future<void> upsertPersona({
+    required String id,
+    required String name,
+    required String gender,
+    required String age,
+    required String height,
+    required String weight,
+    required Map<String, String> extraAttributes,
+  }) async {
+    final db = await instance();
+    await db.insert(
+      'personas',
+      {
+        'id': id,
+        'name': name,
+        'gender': gender,
+        'age': age,
+        'height': height,
+        'weight': weight,
+        'extraAttributesJson': jsonEncode(extraAttributes),
+        'updatedAt': DateTime.now().millisecondsSinceEpoch,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  static Future<void> deletePersona(String id) async {
+    final db = await instance();
+    await db.delete('personas', where: 'id = ?', whereArgs: [id]);
+  }
+
+  static Future<List<Map<String, Object?>>> getPersonas() async {
+    final db = await instance();
+    return db.query('personas', orderBy: 'updatedAt ASC');
+  }
+
+  static Future<void> upsertGroup({
+    required String id,
+    required String name,
+    required String scenario,
+    required List<String> memberIds,
+  }) async {
+    final db = await instance();
+    await db.insert(
+      'groups',
+      {
+        'id': id,
+        'name': name,
+        'scenario': scenario,
+        'memberIdsJson': jsonEncode(memberIds),
+        'updatedAt': DateTime.now().millisecondsSinceEpoch,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  static Future<void> deleteGroup(String id) async {
+    final db = await instance();
+    await db.delete('groups', where: 'id = ?', whereArgs: [id]);
+  }
+
+  static Future<List<Map<String, Object?>>> getGroups() async {
+    final db = await instance();
+    return db.query('groups', orderBy: 'updatedAt DESC');
   }
 }

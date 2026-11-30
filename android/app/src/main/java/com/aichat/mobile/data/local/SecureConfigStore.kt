@@ -29,6 +29,10 @@ class SecureConfigStore(context: Context) {
         get() = prefs.getString("api_key", "sk-kaggle-local") ?: "sk-kaggle-local"
         set(value) = prefs.edit().putString("api_key", value.trim()).apply()
 
+    var modelAlias: String
+        get() = prefs.getString("model_alias", "character1") ?: "character1"
+        set(value) = prefs.edit().putString("model_alias", value.trim()).apply()
+
     var kaggleUsername: String
         get() = prefs.getString("kaggle_username", "") ?: ""
         set(value) = prefs.edit().putString("kaggle_username", value.trim()).apply()
@@ -36,6 +40,14 @@ class SecureConfigStore(context: Context) {
     var kaggleKey: String
         get() = prefs.getString("kaggle_key", "") ?: ""
         set(value) = prefs.edit().putString("kaggle_key", value.trim()).apply()
+
+    var kaggleKernelSlug: String
+        get() = prefs.getString("kaggle_kernel_slug", "aichat-kaggle-server") ?: "aichat-kaggle-server"
+        set(value) = prefs.edit().putString("kaggle_kernel_slug", value.trim()).apply()
+
+    var kaggleDatasetSlug: String
+        get() = prefs.getString("kaggle_dataset_slug", "aichat-kaggle-tunnel") ?: "aichat-kaggle-tunnel"
+        set(value) = prefs.edit().putString("kaggle_dataset_slug", value.trim()).apply()
 
     var uiLanguageCode: String
         get() = prefs.getString("ui_lang", "ID") ?: "ID"
@@ -53,7 +65,22 @@ class SecureConfigStore(context: Context) {
         get() = prefs.getString("theme_mode", "system") ?: "system"
         set(value) = prefs.edit().putString("theme_mode", value).apply()
 
-    var chatFontSizeSp: Int
-        get() = prefs.getInt("chat_font_size_sp", 16)
-        set(value) = prefs.edit().putInt("chat_font_size_sp", value).apply()
+    var accentHex: String
+        get() = prefs.getString("accent_hex", "#5E9E8B") ?: "#5E9E8B"
+        set(value) = prefs.edit().putString("accent_hex", value).apply()
+
+    var bgHex: String
+        get() = prefs.getString("bg_hex", "#0E1013") ?: "#0E1013"
+        set(value) = prefs.edit().putString("bg_hex", value).apply()
+
+    var fontSizePreset: String
+        get() = prefs.getString("font_size_preset", "medium") ?: "medium"
+        set(value) = prefs.edit().putString("font_size_preset", value).apply()
+
+    val chatFontSizeSp: Int
+        get() = when (fontSizePreset) {
+            "small" -> 14
+            "large" -> 18
+            else -> 16
+        }
 }

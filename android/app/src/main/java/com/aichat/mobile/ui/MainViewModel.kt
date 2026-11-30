@@ -45,17 +45,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val activeSession: StateFlow<ChatSessionEntity?> = _activeSession.asStateFlow()
 
     @OptIn(ExperimentalCoroutinesApi::class)
+    val activeTargetSessions: StateFlow<List<ChatSessionEntity>> = _activeSession
+        .map { it?.targetId }
+        .distinctUntilChanged()
+        .flatMapLatest { tid ->
+            if (tid == null) flowOf(emptyList()) else db.chatDao().observeSessions(tid)
+        }
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     val activeMessages: StateFlow<List<MessageEntity>> = _activeSession
         .flatMapLatest { session ->
             if (session == null) flowOf(emptyList()) else db.chatDao().observeMessages(session.id)
         }
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
+    private val _activeMemory = MutableStateFlow<MemoryEntity?>(null)
+    val activeMemory: StateFlow<MemoryEntity?> = _activeMemory.asStateFlow()
+
     private val _isGenerating = MutableStateFlow(false)
     val isGenerating: StateFlow<Boolean> = _isGenerating.asStateFlow()
 
-    private val _samplerConfig = MutableStateFlow(SamplerConfig())
-    val samplerConfig: StateFlow<SamplerConfig> = _samplerConfig.asStateFlow()
+    private val _isConnected = MutableStateFlow(false)
+    val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
@@ -72,19 +84,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             DefaultCharacterSeeder.seedIfEmpty(application, db)
+            ensureDefaultPersona()
             autoRecallInterruptedMessages()
             loadNotifications()
+            checkConnection()
         }
-        // Automatic 60-second heartbeat to keep Kaggle GPU alive while app is open
         viewModelScope.launch {
             while (isActive) {
                 delay(60_000L)
                 val url = configStore.baseUrl
                 if (url.isNotBlank()) {
-                    kaggleClient.sendHeartbeat(url, configStore.apiKey)
+                    _isConnected.value = kaggleClient.sendHeartbeat(url, configStore.apiKey)
                 }
             }
         }
+    }
+
+    private suspend fun ensureDefaultPersona() {
+        if (db.personaDao().getAllActive().isEmpty()) {
+            db.personaDao().upsert(
+                PersonaEntity(
+                    id = "default_persona",
+                    name = "User",
+                    gender = "Male",
+                    age = 20
+                )
+            )
+        }
+    }
+
+    fun checkConnection() {
+        viewModelScope.launch {
+            val url = configStore.baseUrl
+            if (url.isBlank()) {
+                _isConnected.value = false
+                return@launch
+            }
+            val ok = kaggleClient.sendHeartbeat(url, configStore.apiKey)
+            _isConnected.value = ok
+            _statusMessage.value = if (ok) "Terhubung ke server LLM!" else "Server belum merespons."
+        }
+    }
+
+    fun clearStatusMessage() {
+        _statusMessage.value = null
     }
 
     fun loadNotifications() {
@@ -129,6 +172,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             val ok = kaggleClient.sendShutdown(url, configStore.apiKey)
+            if (ok) _isConnected.value = false
             _statusMessage.value = if (ok) "Sinyal shutdown dikirim ke Kaggle!" else "Gagal mengirim shutdown."
         }
     }
@@ -142,14 +186,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         configStore.kaggleUsername = creds.first
         configStore.kaggleKey = creds.second
         _statusMessage.value = "Kredensial Kaggle (${creds.first}) berhasil diimpor."
-    }
-
-    fun clearStatusMessage() {
-        _statusMessage.value = null
-    }
-
-    fun updateSampler(newConfig: SamplerConfig) {
-        _samplerConfig.value = newConfig
     }
 
     private fun setForegroundService(active: Boolean) {
@@ -168,26 +204,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun autoRecallInterruptedMessages() {
         val interrupted = db.chatDao().getInterruptedWithRequestId()
-        interrupted.forEach { msg ->
-            repository.recallInterruptedMessage(msg)
-        }
+        interrupted.forEach { msg -> repository.recallInterruptedMessage(msg) }
     }
 
-    fun openOrStartPrivateChat(character: CharacterEntity, onOpened: () -> Unit) {
+    private suspend fun refreshActiveMemory(session: ChatSessionEntity) {
+        _activeMemory.value = db.memoryDao().getMemory(session.type, session.targetId)
+    }
+
+    fun openOrStartPrivateChat(character: CharacterEntity, forceNew: Boolean = false, onOpened: () -> Unit = {}) {
         viewModelScope.launch {
-            val existing = db.chatDao().observeSessions(character.id).firstOrNull()?.firstOrNull()
+            val existing = if (forceNew) null else db.chatDao().observeSessions(character.id).firstOrNull()?.firstOrNull()
             val session = existing ?: repository.createPrivateSession(character)
             _activeSession.value = session
+            refreshActiveMemory(session)
             onOpened()
         }
     }
 
-    fun openOrStartGroupChat(group: ChatGroupEntity, onOpened: () -> Unit) {
+    fun openOrStartGroupChat(group: ChatGroupEntity, forceNew: Boolean = false, onOpened: () -> Unit = {}) {
         viewModelScope.launch {
-            val existing = db.chatDao().observeSessions(group.id).firstOrNull()?.firstOrNull()
+            val existing = if (forceNew) null else db.chatDao().observeSessions(group.id).firstOrNull()?.firstOrNull()
             val session = existing ?: repository.createGroupSession(group)
             _activeSession.value = session
+            refreshActiveMemory(session)
             onOpened()
+        }
+    }
+
+    fun selectSession(session: ChatSessionEntity) {
+        viewModelScope.launch {
+            _activeSession.value = session
+            refreshActiveMemory(session)
+        }
+    }
+
+    fun deleteSession(sessionId: String) {
+        viewModelScope.launch {
+            db.chatDao().softDeleteSession(sessionId)
+            if (_activeSession.value?.id == sessionId) {
+                _activeSession.value = null
+            }
+        }
+    }
+
+    fun createNewChatForActive() {
+        val sess = _activeSession.value ?: return
+        viewModelScope.launch {
+            if (sess.type == "private") {
+                val c = db.characterDao().getById(sess.targetId) ?: return@launch
+                openOrStartPrivateChat(c, forceNew = true)
+            } else {
+                val g = db.groupDao().getById(sess.targetId) ?: return@launch
+                openOrStartGroupChat(g, forceNew = true)
+            }
         }
     }
 
@@ -196,12 +265,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (text.isBlank() || _isGenerating.value) return
 
         viewModelScope.launch {
+            val existingMsgs = db.chatDao().getMessagesList(session.id)
             val now = System.currentTimeMillis()
+            val trimmed = text.trim()
+
+            // Auto-rename chat history on first user message
+            if (existingMsgs.none { it.role == "user" }) {
+                val newTitle = if (trimmed.length > 32) trimmed.take(32) + "…" else trimmed
+                val renamed = session.copy(title = newTitle, updatedAt = now)
+                db.chatDao().upsertSession(renamed)
+                _activeSession.value = renamed
+            }
+
             val userMsg = MessageEntity(
                 id = UUID.randomUUID().toString(),
                 sessionId = session.id,
                 role = "user",
-                alternatesJson = repository.encodeAlternates(listOf(text.trim())),
+                alternatesJson = repository.encodeAlternates(listOf(trimmed)),
                 activeAlternateIdx = 0,
                 status = "DONE",
                 createdAt = now,
@@ -209,9 +289,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             db.chatDao().upsertMessage(userMsg)
 
+            if (configStore.baseUrl.isBlank()) {
+                db.chatDao().upsertMessage(
+                    MessageEntity(
+                        id = UUID.randomUUID().toString(),
+                        sessionId = session.id,
+                        role = "assistant",
+                        speakerId = session.targetId,
+                        alternatesJson = repository.encodeAlternates(
+                            listOf("*Belum terhubung ke server LLM.* Buka **Settings → Configuration** untuk mengisi URL Cloudflare Tunnel atau Kaggle Token.")
+                        ),
+                        activeAlternateIdx = 0,
+                        status = "DONE",
+                        createdAt = now + 1,
+                        updatedAt = now + 1
+                    )
+                )
+                return@launch
+            }
+
             val responder = if (session.type == "group") {
                 val group = db.groupDao().getById(session.targetId) ?: return@launch
-                repository.resolveGroupResponder(group, text) ?: return@launch
+                repository.resolveGroupResponder(group, trimmed) ?: return@launch
             } else {
                 db.characterDao().getById(session.targetId) ?: return@launch
             }
@@ -221,7 +320,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 repository.streamAssistantReply(
                     session = session,
                     respondingCharacter = responder,
-                    sampler = _samplerConfig.value,
+                    sampler = SamplerConfig(),
                     onStatusUpdate = { _isGenerating.value = it }
                 )
             } finally {
@@ -239,7 +338,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 repository.streamAssistantReply(
                     session = session,
                     respondingCharacter = character,
-                    sampler = _samplerConfig.value,
+                    sampler = SamplerConfig(),
                     onStatusUpdate = { _isGenerating.value = it }
                 )
             } finally {
@@ -258,7 +357,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 repository.streamAssistantReply(
                     session = session,
                     respondingCharacter = responder,
-                    sampler = _samplerConfig.value,
+                    sampler = SamplerConfig(),
                     existingAssistantMsg = msg,
                     onStatusUpdate = { _isGenerating.value = it }
                 )
@@ -290,39 +389,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun saveCharacter(
         id: String?,
         name: String,
+        gender: String,
+        age: String,
         avatarPath: String?,
         systemPrompt: String,
         personality: String,
-        firstMessage: String
+        scenario: String,
+        firstMessage: String,
+        exampleDialogue: String
     ) {
         viewModelScope.launch {
-            db.characterDao().upsert(
-                CharacterEntity(
-                    id = id ?: UUID.randomUUID().toString(),
-                    name = name.trim(),
-                    avatarPath = avatarPath,
-                    systemPrompt = systemPrompt,
-                    personality = personality,
-                    firstMessage = firstMessage,
-                    updatedAt = System.currentTimeMillis()
-                )
+            val entity = CharacterEntity(
+                id = id ?: UUID.randomUUID().toString(),
+                name = name.trim(),
+                gender = gender,
+                age = age,
+                avatarPath = avatarPath,
+                systemPrompt = systemPrompt,
+                personality = personality,
+                scenario = scenario,
+                firstMessage = firstMessage,
+                exampleDialogue = exampleDialogue,
+                updatedAt = System.currentTimeMillis()
             )
+            db.characterDao().upsert(entity)
             _statusMessage.value = "Karakter '$name' tersimpan."
         }
     }
 
     fun deleteCharacter(id: String) {
-        viewModelScope.launch { db.characterDao().softDelete(id) }
+        viewModelScope.launch {
+            db.characterDao().softDelete(id)
+            if (_activeSession.value?.targetId == id) {
+                _activeSession.value = null
+            }
+        }
     }
 
-    fun savePersona(name: String, gender: String, age: Int?) {
+    fun savePersona(
+        id: String?,
+        name: String,
+        gender: String,
+        age: Int?,
+        height: Int?,
+        weight: Int?,
+        extraAttributesJson: String = "{}"
+    ) {
         viewModelScope.launch {
             db.personaDao().upsert(
                 PersonaEntity(
-                    id = UUID.randomUUID().toString(),
+                    id = id ?: UUID.randomUUID().toString(),
                     name = name.trim(),
                     gender = gender,
                     age = age,
+                    height = height,
+                    weight = weight,
+                    extraAttributesJson = extraAttributesJson,
                     updatedAt = System.currentTimeMillis()
                 )
             )
@@ -330,19 +452,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun deletePersona(id: String) {
+        viewModelScope.launch { db.personaDao().softDelete(id) }
+    }
+
     fun saveGroup(name: String, scenario: String, memberIds: List<String>) {
         viewModelScope.launch {
             val arr = JSONArray().apply { memberIds.forEach { put(it) } }
-            db.groupDao().upsert(
-                ChatGroupEntity(
-                    id = UUID.randomUUID().toString(),
-                    name = name.trim(),
-                    scenario = scenario,
-                    memberIdsJson = arr.toString(),
-                    updatedAt = System.currentTimeMillis()
-                )
+            val entity = ChatGroupEntity(
+                id = UUID.randomUUID().toString(),
+                name = name.trim(),
+                scenario = scenario,
+                memberIdsJson = arr.toString(),
+                updatedAt = System.currentTimeMillis()
             )
+            db.groupDao().upsert(entity)
+            openOrStartGroupChat(entity)
             _statusMessage.value = "Grup '$name' tersimpan."
+        }
+    }
+
+    fun saveFullMemory(facts: List<String>, events: List<String>, summary: String, personaId: String?) {
+        val session = _activeSession.value ?: return
+        viewModelScope.launch {
+            val factsArr = JSONArray().apply { facts.forEach { put(it) } }
+            val eventsArr = JSONArray().apply { events.forEach { put(it) } }
+            val entity = MemoryEntity(
+                id = "${session.type}_${session.targetId}",
+                scope = session.type,
+                targetId = session.targetId,
+                factsJson = factsArr.toString(),
+                eventsJson = eventsArr.toString(),
+                summary = summary,
+                activePersonaId = personaId,
+                updatedAt = System.currentTimeMillis()
+            )
+            db.memoryDao().upsert(entity)
+            _activeMemory.value = entity
+            _statusMessage.value = "Memory tersimpan."
         }
     }
 
@@ -351,24 +498,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _statusMessage.value = "Meringkas memori dengan AI..."
             val res = repository.summarizeSessionMemory(session)
-            _statusMessage.value = res.fold(
-                onSuccess = { "Memori berhasil diringkas!" },
-                onFailure = { "Gagal meringkas: ${it.message}" }
-            )
-        }
-    }
-
-    fun setActivePersonaForSession(personaId: String) {
-        val session = _activeSession.value ?: return
-        viewModelScope.launch {
-            val existing = db.memoryDao().getMemory(session.type, session.targetId)
-            val updated = (existing ?: MemoryEntity(
-                id = "${session.type}_${session.targetId}",
-                scope = session.type,
-                targetId = session.targetId
-            )).copy(activePersonaId = personaId, updatedAt = System.currentTimeMillis())
-            db.memoryDao().upsert(updated)
-            _statusMessage.value = "Persona aktif diperbarui."
+            res.onSuccess { updated ->
+                _activeMemory.value = updated
+                _statusMessage.value = "Memori berhasil diringkas!"
+            }.onFailure {
+                _statusMessage.value = "Gagal meringkas: ${it.message}"
+            }
         }
     }
 
@@ -381,10 +516,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             _statusMessage.value = "Mengambil tunnel_state.json dari Kaggle..."
-            val res = kaggleClient.fetchTunnelState(user, key)
+            val res = kaggleClient.fetchTunnelState(user, key, configStore.kaggleDatasetSlug)
             res.onSuccess { state ->
                 configStore.baseUrl = state.tunnelUrl
                 configStore.apiKey = state.apiKey
+                _isConnected.value = true
                 _statusMessage.value = "Terhubung ke Tunnel: ${state.tunnelUrl}"
             }.onFailure {
                 _statusMessage.value = "Gagal ambil tunnel: ${it.message}"

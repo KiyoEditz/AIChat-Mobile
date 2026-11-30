@@ -9,10 +9,14 @@ import androidx.room.PrimaryKey
 data class CharacterEntity(
     @PrimaryKey val id: String,
     val name: String,
+    val gender: String = "",
+    val age: String = "",
     val avatarPath: String? = null,
     val systemPrompt: String = "",
     val personality: String = "",
+    val scenario: String = "",
     val firstMessage: String = "",
+    val exampleDialogue: String = "",
     val sha256: String = "",
     val updatedAt: Long = System.currentTimeMillis(),
     val deletedAt: Long? = null

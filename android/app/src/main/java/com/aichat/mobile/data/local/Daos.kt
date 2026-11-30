@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface CharacterDao {
-    @Query("SELECT * FROM characters WHERE deletedAt IS NULL ORDER BY updatedAt DESC")
+    @Query("SELECT * FROM characters WHERE deletedAt IS NULL ORDER BY name COLLATE NOCASE ASC")
     fun observeAll(): Flow<List<CharacterEntity>>
 
     @Query("SELECT * FROM characters WHERE deletedAt IS NULL")

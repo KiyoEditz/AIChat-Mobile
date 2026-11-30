@@ -51,6 +51,9 @@ legacy/*Private*.py
 legacy/Molab-Llama.py
 legacy/Build-Molab-CUDA-Release.py
 
+# Reference folder (local only, never commit)
+AI Chat/
+
 # Android & Flutter build artifacts / signing keys
 android/.gradle/
 android/build/

@@ -33,10 +33,14 @@ object DefaultCharacterSeeder {
                     CharacterEntity(
                         id = id,
                         name = name,
+                        gender = json.optString("gender", ""),
+                        age = json.optString("age", ""),
                         avatarPath = json.optString("avatar").takeIf { it.isNotBlank() },
                         systemPrompt = json.optString("systemPrompt", ""),
                         personality = json.optString("personality", ""),
+                        scenario = json.optString("scenario", ""),
                         firstMessage = json.optString("firstMessage", ""),
+                        exampleDialogue = json.optString("exampleDialogue", ""),
                         updatedAt = System.currentTimeMillis()
                     )
                 )

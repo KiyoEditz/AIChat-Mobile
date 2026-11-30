@@ -49,7 +49,7 @@ class ChatRepository(
             id = sessionId,
             type = "private",
             targetId = character.id,
-            title = "Chat with ${character.name}",
+            title = "New Chat",
             createdAt = now,
             updatedAt = now
         )
@@ -82,7 +82,7 @@ class ChatRepository(
             id = sessionId,
             type = "group",
             targetId = group.id,
-            title = "${group.name} Session",
+            title = "New Chat",
             createdAt = now,
             updatedAt = now
         )
@@ -114,6 +114,12 @@ class ChatRepository(
         }
         if (respondingCharacter.personality.isNotBlank()) {
             sysBuilder.appendLine("\n[Personality]\n${llamaClient.applyUserMacro(respondingCharacter.personality, userName)}")
+        }
+        if (respondingCharacter.scenario.isNotBlank()) {
+            sysBuilder.appendLine("\n[Scenario]\n${llamaClient.applyUserMacro(respondingCharacter.scenario, userName)}")
+        }
+        if (respondingCharacter.exampleDialogue.isNotBlank()) {
+            sysBuilder.appendLine("\n[Example Dialogue]\n${llamaClient.applyUserMacro(respondingCharacter.exampleDialogue, userName)}")
         }
         if (session.type == "group") {
             val group = groupDao.getById(session.targetId)
@@ -219,7 +225,7 @@ class ChatRepository(
             llamaClient.streamChatCompletion(
                 baseUrl = baseUrl,
                 apiKey = configStore.apiKey,
-                model = "character1",
+                model = configStore.modelAlias.ifBlank { "character1" },
                 messages = promptMessages,
                 sampler = sampler,
                 requestId = requestId
@@ -294,7 +300,12 @@ class ChatRepository(
             "user" to transcript
         )
         val sb = StringBuilder()
-        llamaClient.streamChatCompletion(baseUrl, configStore.apiKey, "character1", prompt).collect { ev ->
+        llamaClient.streamChatCompletion(
+            baseUrl,
+            configStore.apiKey,
+            configStore.modelAlias.ifBlank { "character1" },
+            prompt
+        ).collect { ev ->
             if (ev is StreamEvent.Token) sb.append(ev.text)
         }
         val existing = memoryDao.getMemory(session.type, session.targetId)
@@ -322,14 +333,45 @@ class ChatRepository(
                 charsArr.put(JSONObject().apply {
                     put("id", c.id)
                     put("name", c.name)
+                    put("gender", c.gender)
+                    put("age", c.age)
                     put("avatarPath", c.avatarPath ?: "")
                     put("systemPrompt", c.systemPrompt)
                     put("personality", c.personality)
+                    put("scenario", c.scenario)
                     put("firstMessage", c.firstMessage)
+                    put("exampleDialogue", c.exampleDialogue)
                     put("updatedAt", c.updatedAt)
                 })
             }
             File(staging, "characters.json").writeText(charsArr.toString(2))
+
+            val groupsArr = JSONArray()
+            groupDao.getAllActive().forEach { g ->
+                groupsArr.put(JSONObject().apply {
+                    put("id", g.id)
+                    put("name", g.name)
+                    put("scenario", g.scenario)
+                    put("memberIdsJson", g.memberIdsJson)
+                    put("updatedAt", g.updatedAt)
+                })
+            }
+            File(staging, "groups.json").writeText(groupsArr.toString(2))
+
+            val memoriesArr = JSONArray()
+            memoryDao.getAllMemories().forEach { m ->
+                memoriesArr.put(JSONObject().apply {
+                    put("id", m.id)
+                    put("scope", m.scope)
+                    put("targetId", m.targetId)
+                    put("factsJson", m.factsJson)
+                    put("eventsJson", m.eventsJson)
+                    put("summary", m.summary)
+                    put("activePersonaId", m.activePersonaId ?: "")
+                    put("updatedAt", m.updatedAt)
+                })
+            }
+            File(staging, "memories.json").writeText(memoriesArr.toString(2))
 
             val personasArr = JSONArray()
             personaDao.getAllActive().forEach { p ->
@@ -394,14 +436,74 @@ class ChatRepository(
                         CharacterEntity(
                             id = o.getString("id"),
                             name = o.getString("name"),
+                            gender = o.optString("gender", ""),
+                            age = o.optString("age", ""),
                             avatarPath = o.optString("avatarPath").takeIf { it.isNotBlank() },
                             systemPrompt = o.optString("systemPrompt", ""),
                             personality = o.optString("personality", ""),
+                            scenario = o.optString("scenario", ""),
                             firstMessage = o.optString("firstMessage", ""),
+                            exampleDialogue = o.optString("exampleDialogue", ""),
                             updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
                         )
                     )
                     importedCount++
+                }
+            }
+
+            val personasFile = File(extractDir, "personas.json")
+            if (personasFile.exists()) {
+                val arr = JSONArray(personasFile.readText())
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    personaDao.upsert(
+                        PersonaEntity(
+                            id = o.getString("id"),
+                            name = o.getString("name"),
+                            gender = o.optString("gender", "Male"),
+                            age = if (o.isNull("age")) null else o.optInt("age"),
+                            height = if (o.isNull("height")) null else o.optInt("height"),
+                            weight = if (o.isNull("weight")) null else o.optInt("weight"),
+                            extraAttributesJson = o.optString("extraAttributesJson", "{}")
+                        )
+                    )
+                }
+            }
+
+            val groupsFile = File(extractDir, "groups.json")
+            if (groupsFile.exists()) {
+                val arr = JSONArray(groupsFile.readText())
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    groupDao.upsert(
+                        ChatGroupEntity(
+                            id = o.getString("id"),
+                            name = o.getString("name"),
+                            scenario = o.optString("scenario", ""),
+                            memberIdsJson = o.optString("memberIdsJson", "[]"),
+                            updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }
+
+            val memoriesFile = File(extractDir, "memories.json")
+            if (memoriesFile.exists()) {
+                val arr = JSONArray(memoriesFile.readText())
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    memoryDao.upsert(
+                        MemoryEntity(
+                            id = o.getString("id"),
+                            scope = o.optString("scope", "private"),
+                            targetId = o.optString("targetId", ""),
+                            factsJson = o.optString("factsJson", "[]"),
+                            eventsJson = o.optString("eventsJson", "[]"),
+                            summary = o.optString("summary", ""),
+                            activePersonaId = o.optString("activePersonaId").takeIf { it.isNotBlank() },
+                            updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+                        )
+                    )
                 }
             }
 
